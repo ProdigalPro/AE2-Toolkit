@@ -309,14 +309,23 @@ public final class MultiblockBlueprint {
         for (BlockEntry entry : this.blocks) {
             ResourceLocation curId = BuiltInRegistries.BLOCK.getKey(entry.state().getBlock());
             ResourceLocation targetId = null;
+            boolean posExplicitlySet = false;
             if (hasPos) {
                 ResourceLocation cand = rawPosOverrides.get(entry.relPos());
-                if (cand != null && MultiblockBlockPalette.isAllowedReplacement(this, curId, cand)) {
-                    targetId = cand;
+                if (cand != null) {
+                    if (cand.equals(curId)) {
+                        posExplicitlySet = true;
+                    } else if (MultiblockBlockPalette.isAllowedReplacement(this, curId, cand, entry.relPos())) {
+                        targetId = cand;
+                        posExplicitlySet = true;
+                    }
                 }
             }
-            if (targetId == null) {
-                targetId = safeBlocks.get(curId);
+            if (!posExplicitlySet) {
+                ResourceLocation wholeCand = safeBlocks.get(curId);
+                if (wholeCand != null && MultiblockBlockPalette.isAllowedReplacement(this, curId, wholeCand, entry.relPos())) {
+                    targetId = wholeCand;
+                }
             }
             if (targetId != null) {
                 Block targetBlock = BuiltInRegistries.BLOCK.get(targetId);

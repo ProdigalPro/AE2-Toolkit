@@ -122,6 +122,14 @@ public final class MultiblockDismantleScanner {
             }
         }
 
+        // 2.5 Neural Computing（神经算力网络）：优先按主核心 shellPositions 精确扫描，避免误拆相邻超节点多方块
+        if (NeuralComputingDiscovery.MOD_ID.equals(blockId.getNamespace())) {
+            ScanResult ncRes = NeuralComputingDiscovery.scanForDismantle(level, clickedPos);
+            if (ncRes != null) {
+                return ncRes;
+            }
+        }
+
         // 3. 判定是否为已知多方块控制器或可识别的无控制器多方块部件
         boolean isController = isLikelyMultiblockController(blockId, state);
         boolean isControllerlessMember = !isController && isKnownControllerlessMultiblockBlock(blockId);
@@ -235,7 +243,8 @@ public final class MultiblockDismantleScanner {
         }
         if (path.contains("controller") || path.contains("keystone") || path.contains("projector")
                 || path.contains("twin_star_hub") || path.contains("singularity_hub")
-                || path.contains("quantum_core") || path.contains("matrix_controller")) {
+                || path.contains("quantum_core") || path.contains("matrix_controller")
+                || path.contains("compute_core")) {
             return true;
         }
         // 带有 formed / assembled 状态属性的多方块主机
@@ -413,7 +422,7 @@ public final class MultiblockDismantleScanner {
         return clickedBlock.getName().getString();
     }
 
-    private static ScanResult buildResult(
+    static ScanResult buildResult(
             ServerLevel level,
             String structureName,
             String modName,

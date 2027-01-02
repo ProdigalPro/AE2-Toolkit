@@ -13,6 +13,7 @@ import com.ae2toolkit.item.ModDataComponents;
 import com.ae2toolkit.item.ModItems;
 import com.ae2toolkit.item.MultiblockBuilderItem;
 import com.ae2toolkit.menu.ModMenus;
+import com.ae2toolkit.module.builder.MultiblockBuildAnimator;
 import com.ae2toolkit.module.builder.MultiblockBuilderService;
 import com.ae2toolkit.module.builder.MultiblockCatalog;
 import com.ae2toolkit.module.builder.MultiblockDismantleService;
@@ -128,6 +129,7 @@ public final class Ae2Toolkit {
 
     private void onServerTickPost(ServerTickEvent.Post event) {
         TickBudget.getInstance().onServerTickPost();
+        MultiblockBuildAnimator.getInstance().onServerTickPost();
     }
 
     private void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
@@ -137,6 +139,7 @@ public final class Ae2Toolkit {
     }
 
     private void onServerStopping(ServerStoppingEvent event) {
+        MultiblockBuildAnimator.getInstance().flushAndClearOnServerStop();
         TickBudget.getInstance().resetOnServerStop();
         TickCollector.getInstance().clearOnServerStop();
         SnapshotSubscriptionManager.getInstance().clearOnServerStop();

@@ -291,6 +291,12 @@ public final class MultiblockBuilderService {
             return;
         }
 
+        if (MultiblockBuildAnimator.getInstance().isRegionBusy(level, allWorldPositions)) {
+            player.displayClientMessage(Component.translatable("ae2toolkit.builder.msg.build_in_progress")
+                    .withStyle(ChatFormatting.YELLOW), true);
+            return;
+        }
+
         MEStorage aeStorage = null;
         IActionSource source = IActionSource.ofPlayer(player);
 
@@ -356,82 +362,12 @@ public final class MultiblockBuilderService {
             }
         }
 
-        // 三级顺序：先实体支撑方块（0），再楼梯/半砖/梯子/玻璃板/活板门等附着或异形块（1），最后主控方块（2），同级自下而上
-        // 使用 UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE 保留蓝图精确朝向/楼梯拐角/连接态，并防止梯子等附着块在搭建中途脱落！
-        toPlace.sort(java.util.Comparator
-                .comparingInt((MultiblockBlueprint.BlockEntry e) -> placementTier(e.state()))
-                .thenComparingInt(e -> e.relPos().getY())
-                .thenComparingInt(e -> e.relPos().getZ())
-                .thenComparingInt(e -> e.relPos().getX()));
-        toReorient.sort(java.util.Comparator
-                .comparingInt((MultiblockBlueprint.BlockEntry e) -> placementTier(e.state()))
-                .thenComparingInt(e -> e.relPos().getY()));
-
-        // 放置方块与原地修正朝向（失败时完整回滚）
-        int exactFlags = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
-        List<BlockPos> placedPositions = new ArrayList<>(toPlace.size() + toReorient.size());
-        List<BlockPos> newlyPlacedPositions = new ArrayList<>(toPlace.size());
-        List<BlockPos> reorientedPositions = new ArrayList<>(toReorient.size());
-        try {
-            for (MultiblockBlueprint.BlockEntry entry : toPlace) {
-                if (!level.setBlock(entry.relPos(), entry.state(), exactFlags)) {
-                    throw new IllegalStateException("setBlock failed at " + entry.relPos());
-                }
-                newlyPlacedPositions.add(entry.relPos());
-                placedPositions.add(entry.relPos());
-            }
-            for (MultiblockBlueprint.BlockEntry entry : toReorient) {
-                if (!level.setBlock(entry.relPos(), entry.state(), exactFlags)) {
-                    throw new IllegalStateException("reorient setBlock failed at " + entry.relPos());
-                }
-                reorientedPositions.add(entry.relPos());
-                placedPositions.add(entry.relPos());
-            }
-        } catch (Throwable t) {
-            for (int i = reorientedPositions.size() - 1; i >= 0; i--) {
-                BlockPos rp = reorientedPositions.get(i);
-                BlockState orig = originalStatesForRollback.get(rp);
-                if (orig != null) {
-                    level.setBlock(rp, orig, exactFlags);
-                }
-            }
-            for (int i = newlyPlacedPositions.size() - 1; i >= 0; i--) {
-                level.removeBlock(newlyPlacedPositions.get(i), false);
-            }
-            if (!creative) {
-                refundMaterials(player, aeStorage, source, extractedFromAe, extractedFromInv);
-            }
-            player.displayClientMessage(Component.translatable("ae2toolkit.builder.msg.build_failed")
-                    .withStyle(ChatFormatting.RED), true);
-            return;
-        }
-
-        // 所有方块均已就位后，主动向主控方块与周边广播 neighborChanged（不触发 updateShape 破坏精确楼梯/附着态）
-        int notified = 0;
-        for (BlockPos pos : placedPositions) {
-            BlockState st = level.getBlockState(pos);
-            if (isLikelyControllerBlock(st.getBlock()) || notified < 64) {
-                level.updateNeighborsAt(pos, st.getBlock());
-                notified++;
-            }
-        }
-
-        // 放置后自动触发多方块成型（传入全部结构坐标 + 工具库绑定状态，确保成型不失败）
-        tryAutoFormPlacedMultiblock(level, player, tool, bp, allWorldPositions, origin, payload.rotation());
-        // 自动触发轮椅「世界权柄」、闪电科技「频率连接卡」AE 自动入网与第三方开放 API PostBuildHook
-        triggerWirelessAeAutoConnectAndHooks(level, player, tool, bp, origin, payload.rotation(), placedPositions, allWorldPositions);
-
-        // 若放置了神秘学粉笔符文（非彩虹/虚空粉笔），按实际绘制数扣除粉笔耐久
-        if (!creative && chalkCheck.hasChalkGlyphs() && !chalkCheck.unlimitedTool()) {
-            RequiredBuilderRegistry.consumeOccultismChalkDurability(chalkCheck.requiredChalkUses(), tool, player);
-        }
-
-        level.playSound(null, origin, SoundEvents.BEACON_ACTIVATE, SoundSource.BLOCKS, 0.85F, 1.15F);
-        player.displayClientMessage(Component.translatable(
-                "ae2toolkit.builder.msg.built_success", bp.displayName(), placedPositions.size()
-        ).withStyle(ChatFormatting.WHITE), true);
-        sendStockSnapshot(player, tool, payload.blueprintId(), payload.configParams(),
-                payload.blockOverrides(), payload.posOverrides(), true);
+        // 启动平滑渐进式建造动画（从界面关闭后立即自底向上逐层构建，完成后再统一触发邻居更新、多方块成型、无线入网与回调）
+        MultiblockBuildAnimator.getInstance().startBuild(
+                level, player, tool, payload, bp, origin,
+                toPlace, toReorient, allWorldPositions, originalStatesForRollback,
+                creative, aeStorage, source, extractedFromAe, extractedFromInv, chalkCheck
+        );
     }
 
     /**
@@ -542,7 +478,8 @@ public final class MultiblockBuilderService {
                             || name.equals("active") || name.equals("complete") || name.equals("multiblock")
                             || name.equals("multiblocked") || name.equals("powered") || name.equals("lit")
                             || name.equals("working") || name.equals("online") || name.equals("running")
-                            || name.equals("energized") || name.equals("crafting") || name.equals("busy")) {
+                            || name.equals("energized") || name.equals("crafting") || name.equals("busy")
+                            || name.equals("supernode") || name.equals("overheated")) {
                         out = out.setValue(bp, false);
                     }
                 } else if (prop instanceof net.minecraft.world.level.block.state.properties.IntegerProperty ip
@@ -558,9 +495,9 @@ public final class MultiblockBuilderService {
         return out;
     }
 
-    private static void tryAutoFormPlacedMultiblock(
+    static void tryAutoFormPlacedMultiblock(
             ServerLevel level,
-            ServerPlayer player,
+            @Nullable ServerPlayer player,
             ItemStack builderTool,
             MultiblockBlueprint bp,
             List<BlockPos> placedPositions,
@@ -616,6 +553,12 @@ public final class MultiblockBuilderService {
             } catch (Throwable ignored) {
                 // ignore if oritech not present
             }
+            return;
+        }
+
+        // 1.5 Neural Computing（神经算力网络）：放置后立即调用 ComputeCoreBlockEntity.revalidateNow() 成型并绑定输入仓/超节点
+        if (NeuralComputingDiscovery.SPECIAL_KIND.equals(kind) || NeuralComputingDiscovery.MOD_ID.equals(bp.modId())) {
+            NeuralComputingDiscovery.tryAutoForm(level, placedPositions);
             return;
         }
 
@@ -815,7 +758,7 @@ public final class MultiblockBuilderService {
         }
 
         // 4. 沉浸工程（Immersive Engineering）自动尝试成型（支持 UnionMultiblock 如「挖掘机-斗轮」逐个展开子结构成型，以及全 6 方向触发）
-        if (kind.startsWith("ie:")) {
+        if (kind.startsWith("ie:") && player != null) {
             try {
                 ResourceLocation uniqueName = ResourceLocation.tryParse(kind.substring(3));
                 if (uniqueName != null) {
@@ -892,7 +835,7 @@ public final class MultiblockBuilderService {
         return 0;
     }
 
-    private static boolean isLikelyControllerBlock(Block block) {
+    static boolean isLikelyControllerBlock(Block block) {
         ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
         if (id == null) return false;
         String p = id.getPath();
@@ -900,7 +843,7 @@ public final class MultiblockBuilderService {
                 || p.contains("access_port") || p.contains("twin_star_hub");
     }
 
-    private static void triggerWirelessAeAutoConnectAndHooks(
+    static void triggerWirelessAeAutoConnectAndHooks(
             ServerLevel level,
             ServerPlayer player,
             ItemStack builderTool,
@@ -939,7 +882,7 @@ public final class MultiblockBuilderService {
         return null;
     }
 
-    private static void refundMaterials(
+    static void refundMaterials(
             ServerPlayer player,
             @Nullable MEStorage aeStorage,
             IActionSource source,
@@ -1055,7 +998,7 @@ public final class MultiblockBuilderService {
         return amount - remaining;
     }
 
-    private static ItemStack findHeldBuilder(ServerPlayer player) {
+    static ItemStack findHeldBuilder(ServerPlayer player) {
         if (player.getMainHandItem().getItem() instanceof MultiblockBuilderItem) {
             return player.getMainHandItem();
         }

@@ -31,7 +31,8 @@
 
 2. **ME 多方块构筑器 (`ae2toolkit:multiblock_builder`)**：
    - **海量多方块零代码自动发现**：自动采集并支持主流 AE2 生态与大型科技模组多方块，同时支持数据驱动 JSON 与 Java 开放 API 扩展。
-   - **高帧率 3D 交互预览**：支持 `构筑前 / 构筑后 / 通电效果` 三态切换、`全部 / 仅单层 / 逐层加` 三模式分层切面、鼠标拖拽旋转/平移/最高 `8.0×` 缩放、悬浮 3D 方块信息卡片，以及**构筑前 3D 预览右键白名单换方块**（支持 `同类全部 ⇄ 仅此单格` 切换，直接修改外壳/仓口/线圈并同步至投影、库存对比与实际建造）。
+   - **高帧率 3D 交互预览**：支持 `构筑前 / 构筑后 / 通电效果` 三态切换、`全部 / 仅单层 / 逐层加` 三模式分层切面、鼠标拖拽旋转/平移/最高 `8.0×` 缩放、悬浮 3D 方块信息卡片，以及**构筑前 3D 预览右键白名单换方块**（默认 `仅此单格` 精准替换选中方块，亦可按需切换 `同类全部`，支持位置感知合法校验并实时同步至投影、库存对比与实际建造）。
+   - **独立平滑建造动画**：点击一键构筑自动关闭界面后立即触发独立于模组自身成型动画的平滑渐进建造过程——服务端自底向上逐层环扫放置真实方块，客户端同步渲染 60+ FPS 全息施工框与激光扫描面，全部就位后再自动触发目标模组成型与无线连网。
    - **参数化动态蓝图**：对 AE2 合成 CPU、ME 控制器框架、生态 AE (NeoEcoAE)、高级 AE、扩展 AE、闪电科技、万象构序、通用机械、极限反应堆、气动工艺等支持尺寸/等级/仓口实时调整。
    - **真实贴图 GPU VBO 世界投影**：常规与大型结构走完整 `ModelBlockRenderer` 与全量邻居虚拟世界，完美支持 **Sodium + Iris + Continuity / Athena CTM 连接纹理**；超巨型结构（如 `235×121×235` 双星调度中枢）自动启用 6 面真实图集 VBO 编译，彻底告别纯色方块；支持 `10%~100%` 透明度调节、`Alt+滚轮` 沿视线微调（`Shift×5`）、`R` 旋转 90°、`X` 清除与搭建完成自动关闭投影。
    - **严格 AE 链接、工具库与无线自动连网**：仅允许通过 ME 无线访问点绑定 AE 网络；生存模式严格校材与扣料；内置 **18 格工具库** 托管特定模组搭建器/工程师锤/神秘学粉笔与仪式挎包，建后自动调用已绑定的 AE 无线连网卡/权柄完成无线连网。
@@ -72,7 +73,7 @@
 ### 4. 已适配与自动发现模组生态
 
 - **AE2 核心与附属**：Applied Energistics 2、ExtendedAE、ExtendedAE Plus、AdvancedAE、NeoEcoAE、AE2 Lightning Tech (`ae2lt`)、AE2 Gravity Tech (`ae2_gvt`)、AE2 Lunyi (`ae2_lunyi`)、AE2 More Machines (`ae2mm`)、AE2 TimeSpace (`ae2ts`)、AE2WTLib、MEGA Cells、BiggerAE2
-- **主流科技与魔法多方块**：Oritech、Mekanism (+ Generators / Extras)、Extreme Reactors (`bigreactors`)、PneumaticCraft、Immersive Engineering、Draconic Evolution、Occultism、OmniSequence (`molecularmanipulator`)、UFO、Dyson Cube Project
+- **主流科技与魔法多方块**：Neural Computing（神经算力网络，`neuralcomputing`，动态反射发现全档位算力核心与位置感知替换白名单）、Oritech、Mekanism (+ Generators / Extras)、Extreme Reactors (`bigreactors`)、PneumaticCraft、Immersive Engineering、Draconic Evolution、Occultism、OmniSequence (`molecularmanipulator`)、UFO、Dyson Cube Project
 - **通用框架零代码自动发现**：Modular Machinery Reborn (`mmreborn`)、CustomMachinery (`custommachinery`)、Modern Industrialization (`modern_industrialization`)、Multiblocked2 (`mbd2`)、AnvilCraft (`anvilcraft`)、Patchouli、Modonomicon
 - **渲染与辅助生态**：Sodium、Iris、Continuity、Athena、Jade、JEI、GuideME
 
@@ -140,7 +141,8 @@ AE2 Toolkit 为模组开发者、整合包作者与 KubeJS / 数据包作者提�
 
 2. **ME Multiblock Builder (`ae2toolkit:multiblock_builder`)**:
    - **Zero-Code Multiblock Auto-Discovery**: Automatically discovers multiblocks across the AE2 ecosystem and major tech/magic mods, plus data-driven JSON and Java API blueprints.
-   - **Interactive 3D Preview**: Switch between `Pre-Build`, `Formed`, and `Powered` visual states; slice layers in `All`, `Single`, or `Stack` mode; orbit, pan, zoom up to `8.0×`; hover any voxel for an info card; and **right-click any block in Pre-Build 3D preview to swap it** using a per-multiblock legal whitelist (`All Same` or `Single Pos`), synced live to world projection, stock checks, and server placement.
+   - **Interactive 3D Preview**: Switch between `Pre-Build`, `Formed`, and `Powered` visual states; slice layers in `All`, `Single`, or `Stack` mode; orbit, pan, zoom up to `8.0×`; hover any voxel for an info card; and **right-click any block in Pre-Build 3D preview to swap it** using a position-aware per-multiblock legal whitelist (defaults to `Single Pos` for the exact clicked block, with optional `All Same` toggle), synced live to world projection, stock checks, and server placement.
+   - **Independent Smooth Build Animation**: Immediately after closing the Builder UI on build, runs a smooth progressive construction sequence independent of target mods' own formation animations—placing real blocks layer-by-layer bottom-to-top alongside a 60+ FPS holographic scan plane, then triggering native multiblock formation and wireless AE linking once complete.
    - **Parametric Configurable Blueprints**: Customize dimensions, storage/tier upgrades, co-processors, and hatches live for AE2 Crafting CPUs, ME Controller frames, NeoEcoAE, AdvancedAE, ExtendedAE, AE2LT, OmniSequence, Mekanism, Extreme Reactors, PneumaticCraft, and third-party API blueprints.
    - **Real-Texture GPU VBO World Projection**: Uses full `ModelBlockRenderer` + neighbor-aware `BlueprintVirtualLevel` for standard/large structures, preserving **Sodium + Iris + Continuity / Athena CTM** textures. Mega-structures (e.g., `235×121×235`) compile through a fast 6-face real-atlas VBO path instead of flat boxes. Includes `10%–100%` opacity control, `Alt + Scroll` nudging (`Shift×5`), `R` 90° rotation, `X` clear, and optional auto-clear on completion.
    - **Strict AE Linking, 18-Slot Tool Vault & Wireless Auto-Connect**: Links exclusively via ME Wireless Access Points, enforces strict survival material deduction, houses mod-specific tools/hammers/chalks/wireless linkers in an 18-slot Vault, and auto-connects placed AE machines wirelessly after construction.
@@ -181,7 +183,7 @@ AE2 Toolkit 为模组开发者、整合包作者与 KubeJS / 数据包作者提�
 ### 4. Supported Mod Ecosystem
 
 - **AE2 & Addons**: Applied Energistics 2, ExtendedAE, ExtendedAE Plus, AdvancedAE, NeoEcoAE, AE2 Lightning Tech (`ae2lt`), AE2 Gravity Tech (`ae2_gvt`), AE2 Lunyi (`ae2_lunyi`), AE2 More Machines (`ae2mm`), AE2 TimeSpace (`ae2ts`), AE2WTLib, MEGA Cells, BiggerAE2
-- **Tech & Magic Multiblocks**: Oritech, Mekanism (+ Generators / Extras), Extreme Reactors (`bigreactors`), PneumaticCraft, Immersive Engineering, Draconic Evolution, Occultism, OmniSequence (`molecularmanipulator`), UFO, Dyson Cube Project
+- **Tech & Magic Multiblocks**: Neural Computing (`neuralcomputing`, dynamic reflection discovery for all compute core tiers + position-aware edge/face replacement whitelist), Oritech, Mekanism (+ Generators / Extras), Extreme Reactors (`bigreactors`), PneumaticCraft, Immersive Engineering, Draconic Evolution, Occultism, OmniSequence (`molecularmanipulator`), UFO, Dyson Cube Project
 - **Auto-Discovered Frameworks (Zero Code)**: Modular Machinery Reborn (`mmreborn`), CustomMachinery (`custommachinery`), Modern Industrialization (`modern_industrialization`), Multiblocked2 (`mbd2`), AnvilCraft (`anvilcraft`), Patchouli, Modonomicon
 - **Rendering & Utility**: Sodium, Iris, Continuity, Athena, Jade, JEI, GuideME
 

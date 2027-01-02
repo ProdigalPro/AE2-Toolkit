@@ -280,6 +280,10 @@ public final class MultiblockProjectionManager {
         if (level == null || !level.dimension().location().equals(this.activeDimension)) {
             return;
         }
+        // 当同区域正在播放平滑建造动画时，暂时隐藏静态投影以免遮挡逐层生成的真实方块
+        if (BuildAnimationRenderer.getInstance().isAnimatingRegion(this.activeDimension, this.activeOrigin)) {
+            return;
+        }
 
         RenderLevelStageEvent.Stage stage = event.getStage();
         boolean fullyOpaque = getProjectionOpacityPercent() >= 99;

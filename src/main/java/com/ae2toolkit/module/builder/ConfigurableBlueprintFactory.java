@@ -84,6 +84,7 @@ public final class ConfigurableBlueprintFactory {
         registerBigReactorsConfigurable(out);
         registerPneumaticCraftConfigurable(out);
         registerDraconicEvolutionConfigurable(out);
+        NeuralComputingDiscovery.registerAll(entry -> register(out, entry));
 
         // 第三方模组通过 Ae2ToolkitApi.registerConfigurableMultiblock 注册的可配置多方块
         for (com.ae2toolkit.api.Ae2ToolkitApi.ConfigurableBlueprintRegistration reg :

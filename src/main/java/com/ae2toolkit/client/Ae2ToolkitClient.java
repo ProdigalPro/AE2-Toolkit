@@ -1,6 +1,7 @@
 package com.ae2toolkit.client;
 
 import com.ae2toolkit.Ae2Toolkit;
+import com.ae2toolkit.client.render.BuildAnimationRenderer;
 import com.ae2toolkit.client.render.MultiblockBuilderItemRenderer;
 import com.ae2toolkit.client.render.MultiblockProjectionManager;
 import com.ae2toolkit.client.render.WorldHighlighter;
@@ -181,6 +182,7 @@ public final class Ae2ToolkitClient {
         Ae2ToolkitNetwork.setClientBuilderStockReceiver(Ae2ToolkitClient::onReceiveBuilderStock);
         Ae2ToolkitNetwork.setClientOpenDismantleReceiver(payload ->
                 Minecraft.getInstance().setScreen(new DismantleConfirmScreen(payload)));
+        Ae2ToolkitNetwork.setClientBuildAnimationReceiver(BuildAnimationRenderer.getInstance()::onPayload);
         Ae2Toolkit.LOGGER.debug("[ae2toolkit] Client receivers registered");
     }
 
@@ -493,6 +495,7 @@ public final class Ae2ToolkitClient {
     public static void onRenderLevelStage(RenderLevelStageEvent event) {
         WorldHighlighter.getInstance().onRenderLevel(event);
         MultiblockProjectionManager.getInstance().onRenderLevel(event);
+        BuildAnimationRenderer.getInstance().onRenderLevel(event);
     }
 
     @SubscribeEvent
@@ -502,6 +505,7 @@ public final class Ae2ToolkitClient {
         WorldHighlighter.setClearKeyHint(clearKeyName);
         MultiblockProjectionManager.getInstance().setKeyHints(clearKeyName, rotateKeyName);
         WorldHighlighter.getInstance().onClientTick(event);
+        BuildAnimationRenderer.getInstance().onClientTick();
         while (KEY_CLEAR_GUIDES.consumeClick()) {
             boolean clearedAny = false;
             if (WorldHighlighter.getInstance().isActive()) {
@@ -591,6 +595,7 @@ public final class Ae2ToolkitClient {
     public static void onClientLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
         WorldHighlighter.getInstance().onDisconnect();
         MultiblockProjectionManager.getInstance().clear();
+        BuildAnimationRenderer.getInstance().clear();
         MultiblockCatalog.invalidate();
         synchronized (LATEST_REQUEST_ID) {
             LATEST_REQUEST_ID.clear();

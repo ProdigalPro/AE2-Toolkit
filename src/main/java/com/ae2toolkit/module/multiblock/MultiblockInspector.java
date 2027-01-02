@@ -190,6 +190,14 @@ public final class MultiblockInspector {
             }
         }
 
+        // 8.7 Neural Computing（神经算力网络）多方块算力核心及输入仓诊断
+        if ("neuralcomputing".equals(modId) || className.contains("neuralcomputing")) {
+            Optional<MultiblockInfo> nc = inspectNeuralComputing(be, nowSecond);
+            if (nc.isPresent()) {
+                return nc;
+            }
+        }
+
         // 9. UFO / AE2LT / DysonCubeProject / 通用多方块控制器反射兜底
         Optional<MultiblockInfo> generic = inspectGenericReflection(be, modId, nowSecond);
         if (generic.isPresent()) {
@@ -803,6 +811,76 @@ public final class MultiblockInspector {
         }
     }
 
+    private static Optional<MultiblockInfo> inspectNeuralComputing(BlockEntity be, long nowSecond) {
+        try {
+            BlockEntity coreBe = be;
+            String cn = be.getClass().getName();
+            if (!cn.endsWith("ComputeCoreBlockEntity")) {
+                Object master = invokeNoArg(be, "getMasterCore");
+                if (master instanceof BlockEntity masterBe) {
+                    coreBe = masterBe;
+                } else {
+                    return Optional.empty();
+                }
+            }
+            boolean formed = Boolean.TRUE.equals(invokeNoArg(coreBe, "isFormed"));
+            BlockPos corePos = coreBe.getBlockPos().immutable();
+            String name = coreBe.getBlockState().getBlock().getName().getString();
+            Object tierObj = invokeNoArg(coreBe, "getTier");
+            int sx = 0, sy = 0, sz = 0, tierLv = 1;
+            if (tierObj != null) {
+                Object w = invokeNoArg(tierObj, "getWidth");
+                Object h = invokeNoArg(tierObj, "getHeight");
+                Object d = invokeNoArg(tierObj, "getDepth");
+                Object lv = invokeNoArg(tierObj, "getLevel");
+                if (w instanceof Number n) sx = n.intValue();
+                if (h instanceof Number n) sy = n.intValue();
+                if (d instanceof Number n) sz = n.intValue();
+                if (lv instanceof Number n) tierLv = n.intValue();
+            }
+            int blockCount = 1;
+            Object shellObj = invokeNoArg(coreBe, "getShellPositions");
+            if (shellObj instanceof java.util.Collection<?> col && !col.isEmpty()) {
+                blockCount = col.size();
+            } else if (sx >= 3 && sy >= 3 && sz >= 3) {
+                blockCount = (sx * sy * sz) - ((sx - 2) * (sy - 2) * (sz - 2));
+            }
+
+            String summary;
+            if (!formed) {
+                summary = "Lv" + tierLv + " · 未成型";
+            } else {
+                double compute = invokeNoArg(coreBe, "getProvidedCompute") instanceof Number n ? n.doubleValue() : 0.0;
+                double temp = invokeNoArg(coreBe, "getTemperature") instanceof Number n ? n.doubleValue() : 25.0;
+                boolean supernode = Boolean.TRUE.equals(invokeNoArg(coreBe, "isSupernodeActive"));
+                int clusterSize = invokeNoArg(coreBe, "getClusterSize") instanceof Number n ? n.intValue() : 1;
+                StringBuilder sb = new StringBuilder();
+                sb.append("Lv").append(tierLv)
+                        .append(" · ").append(String.format(java.util.Locale.ROOT, "%.0f", compute)).append(" FLOPS/t")
+                        .append(" · ").append(String.format(java.util.Locale.ROOT, "%.1f", temp)).append("°C");
+                if (supernode && clusterSize > 1) {
+                    sb.append(" · 超节点(").append(clusterSize).append(")");
+                }
+                summary = sb.toString();
+            }
+
+            return Optional.of(new MultiblockInfo(
+                    "mb:neuralcomputing:" + posKey(corePos),
+                    "neuralcomputing",
+                    name,
+                    formed,
+                    corePos,
+                    sx, sy, sz,
+                    blockCount,
+                    readBeAvg(coreBe, nowSecond),
+                    readBeMax(coreBe, nowSecond),
+                    summary
+            ));
+        } catch (Throwable ignored) {
+            return Optional.empty();
+        }
+    }
+
     /**
      * 读取单机或多方块的全部成员组成与完整 NBT 数据，按方块类型去重折叠为可展开的 DetailSection 列表：
      * - 多方块方块组成（例如 AE2 CPU 折叠显示 64k合成存储×12, 并行×8, 监控×1）；
@@ -975,6 +1053,28 @@ public final class MultiblockInspector {
                 }
             }
             if (out.size() > 1) return out;
+        }
+
+        // 3.5 Neural Computing 主核心 + getShellPositions() 内全部输入仓 BlockEntity
+        if (clsName.contains("neuralcomputing")) {
+            BlockEntity coreBe = clickedBe;
+            if (!clsName.endsWith("ComputeCoreBlockEntity")) {
+                Object master = invokeNoArg(clickedBe, "getMasterCore");
+                if (master instanceof BlockEntity masterBe) {
+                    coreBe = masterBe;
+                }
+            }
+            addIfUnseen(coreBe, out, seen);
+            Object shellObj = invokeNoArg(coreBe, "getShellPositions");
+            if (shellObj instanceof java.util.Collection<?> col) {
+                for (Object o : col) {
+                    if (out.size() >= cap) break;
+                    if (o instanceof BlockPos bp && level.isLoaded(bp)) {
+                        addIfUnseen(level.getBlockEntity(bp), out, seen);
+                    }
+                }
+            }
+            if (!out.isEmpty()) return out;
         }
 
         // 4. 若已知包围盒（Mekanism / ZeroCore2 等）且体积适中，扫描包围盒内成员 BlockEntity

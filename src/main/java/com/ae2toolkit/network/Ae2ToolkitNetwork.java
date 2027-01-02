@@ -99,6 +99,8 @@ public final class Ae2ToolkitNetwork {
     };
     private static volatile Consumer<OpenDismantleScreenPayload> clientOpenDismantleReceiver = payload -> {
     };
+    private static volatile Consumer<BuildAnimationPayload> clientBuildAnimationReceiver = payload -> {
+    };
 
     private Ae2ToolkitNetwork() {
     }
@@ -182,6 +184,11 @@ public final class Ae2ToolkitNetwork {
                 OpenDismantleScreenPayload.TYPE,
                 OpenDismantleScreenPayload.STREAM_CODEC,
                 Ae2ToolkitNetwork::handleOpenDismantleOnClient
+        );
+        registrar.playToClient(
+                BuildAnimationPayload.TYPE,
+                BuildAnimationPayload.STREAM_CODEC,
+                Ae2ToolkitNetwork::handleBuildAnimationOnClient
         );
         Ae2Toolkit.LOGGER.debug("[ae2toolkit] Registered network payloads (protocol v{})", PROTOCOL_VERSION);
     }
@@ -274,6 +281,11 @@ public final class Ae2ToolkitNetwork {
 
     public static void setClientOpenDismantleReceiver(Consumer<OpenDismantleScreenPayload> receiver) {
         clientOpenDismantleReceiver = receiver != null ? receiver : payload -> {
+        };
+    }
+
+    public static void setClientBuildAnimationReceiver(Consumer<BuildAnimationPayload> receiver) {
+        clientBuildAnimationReceiver = receiver != null ? receiver : payload -> {
         };
     }
 
@@ -469,5 +481,9 @@ public final class Ae2ToolkitNetwork {
 
     private static void handleOpenDismantleOnClient(OpenDismantleScreenPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> clientOpenDismantleReceiver.accept(payload));
+    }
+
+    private static void handleBuildAnimationOnClient(BuildAnimationPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> clientBuildAnimationReceiver.accept(payload));
     }
 }

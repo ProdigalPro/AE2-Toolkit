@@ -36,6 +36,7 @@ class MultiblockBuilderTest {
         assertEquals("AE2 闪电科技", MultiblockCatalog.resolveModDisplayName("ae2lt"));
         assertEquals("AE2 更多机器", MultiblockCatalog.resolveModDisplayName("ae2mm"));
         assertEquals("AE2 时空科技", MultiblockCatalog.resolveModDisplayName("ae2ts"));
+        assertEquals("神经算力网络", MultiblockCatalog.resolveModDisplayName("neuralcomputing"));
         assertEquals("未知模组", MultiblockCatalog.resolveModDisplayName(""));
     }
 
@@ -371,6 +372,36 @@ class MultiblockBuilderTest {
         } finally {
             com.ae2toolkit.config.Ae2ToolkitClientConfig.resetAllToDefaults();
             com.ae2toolkit.config.Ae2ToolkitClientConfig.setProjectionOpacity(prev);
+        }
+    }
+
+    @Test
+    void buildAnimatorCurveIsMonotonicAndHitsExactTotal() {
+        for (int total : new int[]{1, 10, 26, 34, 82, 250, 2000}) {
+            int ticks = MultiblockBuildAnimator.computeDurationTicks(total);
+            assertTrue(ticks >= 12 && ticks <= 80, "Unexpected duration for total=" + total + ": " + ticks);
+            int prev = 0;
+            for (int t = 1; t <= ticks; t++) {
+                int target = MultiblockBuildAnimator.computeEasedTargetCount(t, ticks, total);
+                assertTrue(target >= prev, "Target count must be monotonic at t=" + t);
+                assertTrue(target <= total, "Target count must not exceed total");
+                prev = target;
+            }
+            assertEquals(total, prev, "Must place all blocks by final tick for total=" + total);
+        }
+
+        // 客户端动画状态生命周期校验
+        var renderer = com.ae2toolkit.client.render.BuildAnimationRenderer.getInstance();
+        ResourceLocation dim = ResourceLocation.fromNamespaceAndPath("minecraft", "overworld");
+        BlockPos origin = new BlockPos(100, 64, 200);
+        try {
+            renderer.onPayload(new com.ae2toolkit.network.BuildAnimationPayload(dim, origin, 5, 4, 5, 20, 4, false));
+            assertTrue(renderer.isAnimatingRegion(dim, origin));
+            assertFalse(renderer.isAnimatingRegion(dim, new BlockPos(0, 64, 0)));
+            renderer.onPayload(new com.ae2toolkit.network.BuildAnimationPayload(dim, origin, 5, 4, 5, 20, 4, true));
+            assertFalse(renderer.isAnimatingRegion(dim, origin));
+        } finally {
+            renderer.clear();
         }
     }
 }

@@ -112,7 +112,7 @@ public class MultiblockBuilderScreen extends Screen {
     private @Nullable BlockPos popupTargetPos;
     private @Nullable net.minecraft.world.level.block.Block popupTargetBlock;
     private List<net.minecraft.world.level.block.Block> popupOptions = List.of();
-    private boolean popupSingleBlockMode = false; // false=同类全部, true=仅此方块
+    private boolean popupSingleBlockMode = true; // true=仅此方块（默认）, false=同类全部
 
     // 三栏与参数栏独立滚动状态
     private double modScroll = 0.0;
@@ -1394,7 +1394,8 @@ public class MultiblockBuilderScreen extends Screen {
     private void openBlockReplacePopup(MultiblockBlueprint.BlockEntry entry, int mouseX, int mouseY) {
         if (this.selectedBlueprint == null) return;
         net.minecraft.world.level.block.Block blk = entry.state().getBlock();
-        List<net.minecraft.world.level.block.Block> opts = MultiblockBlockPalette.getAllowedReplacements(this.selectedBlueprint, blk);
+        List<net.minecraft.world.level.block.Block> opts = MultiblockBlockPalette.getAllowedReplacements(
+                this.selectedBlueprint, blk, entry.relPos());
         if (opts.size() <= 1) {
             Minecraft mc = Minecraft.getInstance();
             if (mc.player != null) {
@@ -1406,6 +1407,7 @@ public class MultiblockBuilderScreen extends Screen {
         this.popupTargetPos = entry.relPos().immutable();
         this.popupTargetBlock = blk;
         this.popupOptions = opts;
+        this.popupSingleBlockMode = true; // 每次右键打开均默认仅替换选中的单个方块，防止误改全部同类方块
 
         int maxTextW = this.font.width("替换：" + blk.getName().getString());
         for (net.minecraft.world.level.block.Block opt : opts) {
@@ -1441,7 +1443,8 @@ public class MultiblockBuilderScreen extends Screen {
         String line2 = modName + " · (" + rp.getX() + ", " + rp.getY() + ", " + rp.getZ() + ")"
                 + (totalNeeded > 0 ? (" · ×" + totalNeeded) : "");
         boolean showReplaceHint = (this.previewMode == MultiblockBlueprint.PreviewMode.BEFORE_BUILD);
-        boolean canSwap = showReplaceHint && MultiblockBlockPalette.getAllowedReplacements(this.selectedBlueprint, block).size() > 1;
+        boolean canSwap = showReplaceHint
+                && MultiblockBlockPalette.getAllowedReplacements(this.selectedBlueprint, block, rp).size() > 1;
         String line3 = "";
         if (showReplaceHint) {
             if (this.layerMode == BlueprintMeshCompiler.LayerMode.ALL) {

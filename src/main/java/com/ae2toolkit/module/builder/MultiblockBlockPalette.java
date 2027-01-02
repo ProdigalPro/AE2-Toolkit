@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.Block;
@@ -49,6 +50,18 @@ public final class MultiblockBlockPalette {
      * 获取指定多方块中，某个方块允许替换为的所有同组合法候选方块（包含其自身；若不可替换返回空列表或仅含自身）。
      */
     public static List<Block> getAllowedReplacements(MultiblockBlueprint bp, Block currentBlock) {
+        return getAllowedReplacements(bp, currentBlock, null);
+    }
+
+    /**
+     * 位置感知版本：获取指定多方块在相对坐标 {@code relPos} 处允许替换为的所有合法候选方块。
+     * 支持对棱边/棱角与墙面有不同约束的多方块（例如 Neural Computing 棱边禁止放置强化玻璃）。
+     */
+    public static List<Block> getAllowedReplacements(
+            MultiblockBlueprint bp,
+            Block currentBlock,
+            @Nullable BlockPos relPos
+    ) {
         if (bp == null || currentBlock == null || currentBlock == Blocks.AIR) {
             return List.of();
         }
@@ -65,6 +78,14 @@ public final class MultiblockBlockPalette {
                 }
             } catch (Throwable ignored) {
                 // ignore broken third-party provider
+            }
+        }
+        // 1.5 Neural Computing 位置感知替换白名单（棱边禁止玻璃，非棱边墙面允许玻璃，主核心固定不可替换）
+        if (NeuralComputingDiscovery.MOD_ID.equals(bp.modId())
+                || NeuralComputingDiscovery.SPECIAL_KIND.equals(bp.specialKind())) {
+            List<Block> ncAllowed = NeuralComputingDiscovery.getAllowedReplacements(bp, currentBlock, relPos);
+            if (!ncAllowed.isEmpty()) {
+                return ncAllowed;
             }
         }
         // 2. 查询数据驱动 JSON / MMR / CustomMachinery 动态采集的替换组
@@ -103,6 +124,18 @@ public final class MultiblockBlockPalette {
      * 校验将 originalId 替换为 targetId 是否在该多方块的合法替换白名单内。
      */
     public static boolean isAllowedReplacement(MultiblockBlueprint bp, ResourceLocation originalId, ResourceLocation targetId) {
+        return isAllowedReplacement(bp, originalId, targetId, null);
+    }
+
+    /**
+     * 位置感知校验：判断在相对坐标 {@code relPos} 处将 {@code originalId} 替换为 {@code targetId} 是否合法。
+     */
+    public static boolean isAllowedReplacement(
+            MultiblockBlueprint bp,
+            ResourceLocation originalId,
+            ResourceLocation targetId,
+            @Nullable BlockPos relPos
+    ) {
         if (bp == null || originalId == null || targetId == null || originalId.equals(targetId)) {
             return false;
         }
@@ -111,7 +144,7 @@ public final class MultiblockBlockPalette {
         if (orig == null || orig == Blocks.AIR || target == null || target == Blocks.AIR) {
             return false;
         }
-        List<Block> allowed = getAllowedReplacements(bp, orig);
+        List<Block> allowed = getAllowedReplacements(bp, orig, relPos);
         return allowed.contains(target);
     }
 

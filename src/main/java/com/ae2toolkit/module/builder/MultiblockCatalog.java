@@ -78,7 +78,8 @@ public final class MultiblockCatalog {
             Map.entry("ars_nouveau", "新生魔艺"),
             Map.entry("modular_machinery", "模块化机械"),
             Map.entry("molecularmanipulator", "万象构序：超限"),
-            Map.entry("omnisequence", "万象构序：超限")
+            Map.entry("omnisequence", "万象构序：超限"),
+            Map.entry("neuralcomputing", "神经算力网络")
     );
 
     private static final Map<String, String> IE_ZH_NAMES = Map.ofEntries(
