@@ -321,7 +321,7 @@ public final class NeuralComputingDiscovery {
             }
         }
 
-        // 4. 散热格栅（按对称风道优先级放置：顶面中心 -> 顶边非角 -> 背面非边 -> 其他外壳 -> 必要时替换玻璃，确保数量 >= minVents）
+        // 4. 散热格栅（中心对称排布，方案 A：当偶数格栅恰好可铺满对称外环时保留正中为外壳，避免 3×3 缺一角或 3×4×3 顶边缺一边）
         List<BlockPos> ventSlots = new ArrayList<>();
         for (BlockPos p : shell.keySet()) {
             if (!reserved.contains(p)) {
@@ -331,8 +331,29 @@ public final class NeuralComputingDiscovery {
         double centerX = (width - 1) / 2.0;
         double centerY = (height - 1) / 2.0;
         double centerZ = (depth - 1) / 2.0;
+        boolean oddTopCenter = (width % 2 == 1) && (depth % 2 == 1);
+        BlockPos topCenter = oddTopCenter ? new BlockPos(width / 2, height - 1, depth / 2) : null;
+        int topInnerRingCount = 0;
+        int topEdgeMidCount = 0;
+        for (BlockPos p : ventSlots) {
+            if (p.getY() != height - 1) continue;
+            int b = boundaryCount(p.getX(), p.getY(), p.getZ(), width, height, depth);
+            if (b == 1 && (topCenter == null || !p.equals(topCenter))) {
+                topInnerRingCount++;
+            } else if (b == 2 && isTopEdgeMidpoint(p, width, depth)) {
+                topEdgeMidCount++;
+            }
+        }
+        // 若目标格栅数为偶数且恰好能对称放入顶面内环（如 Lv3 5×4×5 的 8 格）或顶边中点环（如 Lv2 3×4×3 的 4 格），
+        // 优先铺满对称外环并将正中 1 格延后，从而呈现完美的中心对称结构！
+        boolean preferRingSkipCenter = topCenter != null
+                && (targetVents % 2 == 0)
+                && ((topInnerRingCount > 0 && targetVents <= topInnerRingCount)
+                || (topInnerRingCount == 0 && topEdgeMidCount > 0 && targetVents <= topEdgeMidCount));
+
+        final BlockPos skipCenterPos = preferRingSkipCenter ? topCenter : null;
         ventSlots.sort(Comparator
-                .comparingInt((BlockPos p) -> ventPlacementPriority(p, shell.get(p), width, height, depth))
+                .comparingInt((BlockPos p) -> ventPlacementPriority(p, shell.get(p), width, height, depth, skipCenterPos))
                 .thenComparingDouble(p -> {
                     double dx = p.getX() - centerX;
                     double dy = p.getY() - centerY;
@@ -401,25 +422,37 @@ public final class NeuralComputingDiscovery {
         return entries;
     }
 
+    private static boolean isTopEdgeMidpoint(BlockPos p, int width, int depth) {
+        int midX = width / 2;
+        int midZ = depth / 2;
+        boolean onXEdge = (p.getX() == 0 || p.getX() == width - 1) && p.getZ() == midZ;
+        boolean onZEdge = (p.getZ() == 0 || p.getZ() == depth - 1) && p.getX() == midX;
+        return onXEdge || onZEdge;
+    }
+
     private static int ventPlacementPriority(
             BlockPos p,
             ShellRole current,
             int width,
             int height,
-            int depth
+            int depth,
+            @Nullable BlockPos deferredCenter
     ) {
         int b = boundaryCount(p.getX(), p.getY(), p.getZ(), width, height, depth);
         boolean isTop = p.getY() == height - 1;
         boolean isBack = p.getZ() == depth - 1;
         boolean isGlass = current == ShellRole.GLASS;
-        if (isTop && b == 1) return 0;      // 顶面中央排风口
+        if (deferredCenter != null && p.equals(deferredCenter)) {
+            return 2; // 偶数对称外环满后再回填顶面中心
+        }
+        if (isTop && b == 1) return 0;      // 顶面内部排风区
         if (isTop && b == 2) return 1;      // 顶部棱边（不含四角）
-        if (isBack && b == 1 && !isGlass) return 2; // 背面外壳
-        if (!isGlass && b == 1) return 3;   // 其他非玻璃面
-        if (!isGlass && b == 2) return 4;   // 其他棱边
-        if (!isGlass) return 5;             // 棱角外壳
-        if (isBack) return 6;               // 背面玻璃（仅在用户设置超高格栅数时回退）
-        return 7;                           // 侧面玻璃
+        if (isBack && b == 1 && !isGlass) return 3; // 背面外壳
+        if (!isGlass && b == 1) return 4;   // 其他非玻璃面
+        if (!isGlass && b == 2) return 5;   // 其他棱边
+        if (!isGlass) return 6;             // 棱角外壳
+        if (isBack) return 7;               // 背面玻璃（仅在用户设置超高格栅数时回退）
+        return 8;                           // 侧面玻璃
     }
 
     public static int boundaryCount(int x, int y, int z, int width, int height, int depth) {

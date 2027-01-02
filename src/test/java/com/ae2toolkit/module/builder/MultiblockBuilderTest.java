@@ -390,6 +390,36 @@ class MultiblockBuilderTest {
             assertEquals(total, prev, "Must place all blocks by final tick for total=" + total);
         }
 
+        // 逐层平面上升动画曲线与层编组校验
+        for (int layers : new int[]{1, 3, 4, 5, 9, 18, 30}) {
+            int ticks = MultiblockBuildAnimator.computeDurationTicksForLayers(layers);
+            assertTrue(ticks >= 16 && ticks <= 80, "Unexpected layer duration for layers=" + layers + ": " + ticks);
+            double prevY = 64.0;
+            for (int t = 1; t <= ticks; t++) {
+                double scanY = MultiblockBuildAnimator.computeScanY(64, layers, t, ticks);
+                assertTrue(scanY >= prevY, "Scan plane Y must rise monotonically");
+                assertTrue(scanY <= 64.0 + layers + 1e-6, "Scan plane Y must stay within bounds");
+                prevY = scanY;
+            }
+            assertEquals(64.0 + layers, prevY, 1e-6, "Scan plane must hit exact top at final tick");
+        }
+
+        List<MultiblockBuildAnimator.PlacementStep> sampleSteps = List.of(
+                new MultiblockBuildAnimator.PlacementStep(new BlockPos(2, 66, 1), null, false),
+                new MultiblockBuildAnimator.PlacementStep(new BlockPos(0, 64, 0), null, false),
+                new MultiblockBuildAnimator.PlacementStep(new BlockPos(1, 64, 2), null, false),
+                new MultiblockBuildAnimator.PlacementStep(new BlockPos(0, 65, 0), null, false),
+                new MultiblockBuildAnimator.PlacementStep(new BlockPos(1, 66, 0), null, false)
+        );
+        List<MultiblockBuildAnimator.LayerSlice> grouped = MultiblockBuildAnimator.groupStepsByLayer(sampleSteps);
+        assertEquals(3, grouped.size());
+        assertEquals(64, grouped.get(0).y());
+        assertEquals(2, grouped.get(0).steps().size());
+        assertEquals(65, grouped.get(1).y());
+        assertEquals(1, grouped.get(1).steps().size());
+        assertEquals(66, grouped.get(2).y());
+        assertEquals(2, grouped.get(2).steps().size());
+
         // 客户端动画状态生命周期校验
         var renderer = com.ae2toolkit.client.render.BuildAnimationRenderer.getInstance();
         ResourceLocation dim = ResourceLocation.fromNamespaceAndPath("minecraft", "overworld");

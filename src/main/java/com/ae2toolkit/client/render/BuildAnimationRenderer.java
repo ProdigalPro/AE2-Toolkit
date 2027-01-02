@@ -183,15 +183,15 @@ public final class BuildAnimationRenderer {
 
         double fadeIn = Math.min(1.0, t / 3.0);
         double fadeOut = t <= fadeStart ? 1.0 : Math.max(0.0, 1.0 - (t - fadeStart) / FADE_OUT_TICKS);
-        double progress = MultiblockBuildAnimator.computeEasedProgress(t / buildEnd);
 
         float minX = e.minPos.getX() - 0.02F;
         float maxX = e.minPos.getX() + e.sizeX + 0.02F;
+        float minY = e.minPos.getY();
         float minZ = e.minPos.getZ() - 0.02F;
         float maxZ = e.minPos.getZ() + e.sizeZ + 0.02F;
-        float scanY = (float) (e.minPos.getY() + progress * e.sizeY);
+        float scanY = (float) MultiblockBuildAnimator.computeScanY(e.minPos.getY(), e.sizeY, t, e.buildTicks);
 
-        int alpha = clampAlpha(58.0 * fadeIn * fadeOut);
+        int alpha = clampAlpha(68.0 * fadeIn * fadeOut);
         if (alpha <= 0) {
             return;
         }
@@ -200,13 +200,22 @@ public final class BuildAnimationRenderer {
         int g = climax ? 255 : 228;
         int b = climax ? 215 : 255;
 
-        // 水平扫描激光薄片
+        // 1. 水平扫描激光薄片（与服务端逐层平面具现精确同步）
         addQuad(consumer, posMat,
                 minX, scanY, minZ,
                 maxX, scanY, minZ,
                 maxX, scanY, maxZ,
                 minX, scanY, maxZ,
                 r, g, b, alpha);
+
+        // 2. 自底面升至 scanY 的极淡全息能量幕墙，强调“整平面自下而上构建”的体感
+        int sheathAlpha = clampAlpha((climax ? 14.0 : 20.0) * fadeIn * fadeOut);
+        if (sheathAlpha > 0 && scanY > minY + 0.01F) {
+            addQuad(consumer, posMat, minX, minY, minZ, maxX, minY, minZ, maxX, scanY, minZ, minX, scanY, minZ, r, g, b, sheathAlpha);
+            addQuad(consumer, posMat, maxX, minY, maxZ, minX, minY, maxZ, minX, scanY, maxZ, maxX, scanY, maxZ, r, g, b, sheathAlpha);
+            addQuad(consumer, posMat, minX, minY, maxZ, minX, minY, minZ, minX, scanY, minZ, minX, scanY, maxZ, r, g, b, sheathAlpha);
+            addQuad(consumer, posMat, maxX, minY, minZ, maxX, minY, maxZ, maxX, scanY, maxZ, maxX, scanY, minZ, r, g, b, sheathAlpha);
+        }
     }
 
     private static void renderHoloLines(
@@ -225,7 +234,6 @@ public final class BuildAnimationRenderer {
 
         double fadeIn = Math.min(1.0, t / 3.0);
         double fadeOut = t <= fadeStart ? 1.0 : Math.max(0.0, 1.0 - (t - fadeStart) / FADE_OUT_TICKS);
-        double progress = MultiblockBuildAnimator.computeEasedProgress(t / buildEnd);
         boolean climax = t >= buildEnd;
 
         float expand = climax
@@ -248,7 +256,7 @@ public final class BuildAnimationRenderer {
 
         // 2. 平滑上升的明亮激光扫描框（处于 scanY）
         if (!climax) {
-            float scanY = (float) (e.minPos.getY() + progress * e.sizeY);
+            float scanY = (float) MultiblockBuildAnimator.computeScanY(e.minPos.getY(), e.sizeY, t, e.buildTicks);
             float scanPad = 0.04F;
             float sx0 = e.minPos.getX() - scanPad;
             float sx1 = e.minPos.getX() + e.sizeX + scanPad;

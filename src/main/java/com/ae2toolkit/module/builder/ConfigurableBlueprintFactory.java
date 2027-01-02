@@ -181,26 +181,46 @@ public final class ConfigurableBlueprintFactory {
                 List<MultiblockBlueprint.BlockEntry> list = new ArrayList<>(total);
                 int monitorX = sx / 2;
                 int monitorY = sy - 1;
-                int placedCo = 0;
-                // 顶部预留监控，优先把并行块放上面，合成存储放底部（留至少 1 个合成存储）
+                // 按自底向上 + 同层由中心向外对称分配合成存储，确保中间过渡层的存储/并行排布居中对称
                 int storageNeeded = total - coCount - (useMonitor ? 1 : 0);
-                int placedStorage = 0;
+                List<BlockPos> nonMonitorPositions = new ArrayList<>(total);
                 for (int y = 0; y < sy; y++) {
                     for (int z = 0; z < sz; z++) {
                         for (int x = 0; x < sx; x++) {
+                            if (!(useMonitor && y == monitorY && z == 0 && x == monitorX)) {
+                                nonMonitorPositions.add(new BlockPos(x, y, z));
+                            }
+                        }
+                    }
+                }
+                double cpuCx = (sx - 1) / 2.0;
+                double cpuCz = (sz - 1) / 2.0;
+                nonMonitorPositions.sort(java.util.Comparator
+                        .comparingInt((BlockPos p) -> p.getY())
+                        .thenComparingDouble(p -> {
+                            double dx = p.getX() - cpuCx;
+                            double dz = p.getZ() - cpuCz;
+                            return dx * dx + dz * dz;
+                        })
+                        .thenComparingInt(p -> p.getZ())
+                        .thenComparingInt(p -> p.getX()));
+                java.util.Set<BlockPos> storageSet = new java.util.HashSet<>(storageNeeded);
+                for (int i = 0; i < Math.min(storageNeeded, nonMonitorPositions.size()); i++) {
+                    storageSet.add(nonMonitorPositions.get(i));
+                }
+                for (int y = 0; y < sy; y++) {
+                    for (int z = 0; z < sz; z++) {
+                        for (int x = 0; x < sx; x++) {
+                            BlockPos pos = new BlockPos(x, y, z);
                             BlockState chosen;
                             if (useMonitor && y == monitorY && z == 0 && x == monitorX) {
                                 chosen = monitorSt;
-                            } else if (placedStorage < storageNeeded) {
+                            } else if (storageSet.contains(pos)) {
                                 chosen = storageSt;
-                                placedStorage++;
-                            } else if (placedCo < coCount) {
-                                chosen = accelSt;
-                                placedCo++;
                             } else {
-                                chosen = storageSt;
+                                chosen = accelSt;
                             }
-                            list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), chosen));
+                            list.add(new MultiblockBlueprint.BlockEntry(pos, chosen));
                         }
                     }
                 }
@@ -487,8 +507,10 @@ public final class ConfigurableBlueprintFactory {
                     try {
                         int wantPorts = cfg.get("energy_ports");
                         Block faceBlock = cfg.get("face_mat") == 1 ? frame : glass;
-                        int placedPorts = 0;
-                        boolean placedCtrl = false;
+                        BlockPos ctrlPos = new BlockPos(mid, 1, 0);
+                        java.util.Set<BlockPos> portPositions = pickSymmetricWallPorts(
+                                size, size, wantPorts, 1, java.util.Set.of(ctrlPos), true
+                        );
                         List<MultiblockBlueprint.BlockEntry> list = new ArrayList<>();
                         for (int y = 0; y < size; y++) {
                             for (int z = 0; z < size; z++) {
@@ -497,17 +519,16 @@ public final class ConfigurableBlueprintFactory {
                                     if (cellObj == null) continue;
                                     String cell = cellObj.toString();
                                     Block chosen = null;
+                                    BlockPos curPos = new BlockPos(x, y, z);
                                     if ("EDGE".equals(cell)) {
                                         chosen = frame;
                                     } else if ("CONSTRAINER".equals(cell)) {
                                         chosen = constrainer;
                                     } else if ("FACE".equals(cell)) {
-                                        if (!placedCtrl && z == 0 && x == mid && y == 1) {
+                                        if (curPos.equals(ctrlPos)) {
                                             chosen = controller;
-                                            placedCtrl = true;
-                                        } else if (energyPort != null && placedPorts < wantPorts && y == 1 && (z == 0 || z == size - 1)) {
+                                        } else if (energyPort != null && portPositions.contains(curPos)) {
                                             chosen = energyPort;
-                                            placedPorts++;
                                         } else {
                                             chosen = faceBlock;
                                         }
@@ -1023,7 +1044,37 @@ public final class ConfigurableBlueprintFactory {
             int size = cfg.get("size");
             int wantPat = cfg.get("pattern_cores");
             int wantSpd = cfg.get("speed_cores");
-            int placedPat = 0, placedSpd = 0;
+            // 内部核心按自底向上 + 同层中心对称排序（5×5×5 默认 9 样板铺满底层 + 5 速度呈中层对称十字！）
+            List<BlockPos> interior = new ArrayList<>();
+            for (int y = 1; y < size - 1; y++) {
+                for (int z = 1; z < size - 1; z++) {
+                    for (int x = 1; x < size - 1; x++) {
+                        interior.add(new BlockPos(x, y, z));
+                    }
+                }
+            }
+            double ic = (size - 1) / 2.0;
+            interior.sort(java.util.Comparator
+                    .comparingInt((BlockPos p) -> p.getY())
+                    .thenComparingDouble(p -> {
+                        double dx = p.getX() - ic;
+                        double dz = p.getZ() - ic;
+                        return dx * dx + dz * dz;
+                    })
+                    .thenComparingInt(p -> p.getZ())
+                    .thenComparingInt(p -> p.getX()));
+            Map<BlockPos, BlockState> interiorMap = new LinkedHashMap<>(interior.size());
+            int idx = 0;
+            for (BlockPos p : interior) {
+                if (idx < wantPat) {
+                    interiorMap.put(p, pattern.defaultBlockState());
+                } else if (idx < wantPat + wantSpd) {
+                    interiorMap.put(p, speed.defaultBlockState());
+                } else {
+                    interiorMap.put(p, crafter.defaultBlockState());
+                }
+                idx++;
+            }
             List<MultiblockBlueprint.BlockEntry> list = new ArrayList<>();
             for (int y = 0; y < size; y++) {
                 for (int z = 0; z < size; z++) {
@@ -1031,21 +1082,16 @@ public final class ConfigurableBlueprintFactory {
                         int edges = (x == 0 || x == size - 1 ? 1 : 0)
                                 + (y == 0 || y == size - 1 ? 1 : 0)
                                 + (z == 0 || z == size - 1 ? 1 : 0);
+                        BlockPos pos = new BlockPos(x, y, z);
                         BlockState st;
                         if (edges >= 2) {
                             st = frame.defaultBlockState();
                         } else if (edges == 1) {
                             st = (y == 0 || y == size - 1) ? wall.defaultBlockState() : glass.defaultBlockState();
-                        } else if (placedPat < wantPat) {
-                            st = pattern.defaultBlockState();
-                            placedPat++;
-                        } else if (placedSpd < wantSpd) {
-                            st = speed.defaultBlockState();
-                            placedSpd++;
                         } else {
-                            st = crafter.defaultBlockState();
+                            st = interiorMap.getOrDefault(pos, crafter.defaultBlockState());
                         }
-                        list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), st));
+                        list.add(new MultiblockBlueprint.BlockEntry(pos, st));
                     }
                 }
             }
@@ -1106,39 +1152,51 @@ public final class ConfigurableBlueprintFactory {
             int size = cfg.get("size");
             int mid = size / 2;
             Block storageB = storages.get(cfg.get("storage"));
-            // 严格遵守服务端 AAEConfig 限额，确保 100% 成型！
+            // 严格遵守服务端 AAEConfig 限额，并围绕核心左右对称放置数据纠缠器与多线程核心
             int wantThr = Math.min(cfg.getOrDefault("threaders", 1), cappedMaxThreaders);
             int wantEnt = (entangler != null) ? Math.min(cfg.getOrDefault("entanglers", 1), cappedMaxEntanglers) : 0;
-            int placedThr = 0;
-            int placedEnt = 0;
-            boolean placedStorage = false;
+            BlockPos corePos = new BlockPos(mid, mid, mid);
+            List<BlockPos> specialSlots = new ArrayList<>();
+            for (int y = 1; y < size - 1; y++) {
+                for (int z = 1; z < size - 1; z++) {
+                    for (int x = 1; x < size - 1; x++) {
+                        BlockPos p = new BlockPos(x, y, z);
+                        if (p.equals(corePos) || y == 1) continue;
+                        specialSlots.add(p);
+                    }
+                }
+            }
+            // 按距离量子核心由近到远排序（优先紧贴核心左右/前后/上方对称排布）
+            specialSlots.sort(java.util.Comparator
+                    .comparingInt((BlockPos p) -> Math.abs(p.getY() - mid))
+                    .thenComparingInt(p -> Math.abs(p.getX() - mid) + Math.abs(p.getZ() - mid))
+                    .thenComparingInt(p -> Math.abs(p.getZ() - mid))
+                    .thenComparingInt(BlockPos::getX));
+            Map<BlockPos, BlockState> specialMap = new LinkedHashMap<>();
+            int sIdx = 0;
+            for (int i = 0; i < wantEnt && sIdx < specialSlots.size(); i++) {
+                specialMap.put(specialSlots.get(sIdx++), entangler.defaultBlockState());
+            }
+            for (int i = 0; i < wantThr && sIdx < specialSlots.size(); i++) {
+                specialMap.put(specialSlots.get(sIdx++), threader.defaultBlockState());
+            }
             List<MultiblockBlueprint.BlockEntry> list = new ArrayList<>();
             for (int y = 0; y < size; y++) {
                 for (int z = 0; z < size; z++) {
                     for (int x = 0; x < size; x++) {
                         boolean shell = (x == 0 || x == size - 1 || y == 0 || y == size - 1 || z == 0 || z == size - 1);
+                        BlockPos pos = new BlockPos(x, y, z);
                         BlockState st;
                         if (shell) {
                             st = structure.defaultBlockState();
-                        } else if (x == mid && y == mid && z == mid) {
+                        } else if (pos.equals(corePos)) {
                             st = core.defaultBlockState();
                         } else if (y == 1) {
                             st = storageB.defaultBlockState();
-                            placedStorage = true;
-                        } else if (!placedStorage) {
-                            // 3×3×3 时内部只有 1 格且给了 core；>=4×4×4 保证至少有 1 块量子存储
-                            st = storageB.defaultBlockState();
-                            placedStorage = true;
-                        } else if (placedEnt < wantEnt && entangler != null) {
-                            st = entangler.defaultBlockState();
-                            placedEnt++;
-                        } else if (placedThr < wantThr) {
-                            st = threader.defaultBlockState();
-                            placedThr++;
                         } else {
-                            st = accel.defaultBlockState();
+                            st = specialMap.getOrDefault(pos, accel.defaultBlockState());
                         }
-                        list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), st));
+                        list.add(new MultiblockBlueprint.BlockEntry(pos, st));
                     }
                 }
             }
@@ -1372,23 +1430,33 @@ public final class ConfigurableBlueprintFactory {
             register(out, new Entry(id, schema, cfg -> {
                 int h = cfg.get("height");
                 int wantValves = cfg.get("valves");
-                int placedValves = 0;
+                // 对称阀门布局：控制器在正面 (1,1,0)，阀门优先对称分布于背面 (1,1,3)&(2,1,3) 及左右面中心
+                List<BlockPos> evValveCandidates = List.of(
+                        new BlockPos(1, 1, 3), new BlockPos(2, 1, 3),
+                        new BlockPos(0, 1, 1), new BlockPos(3, 1, 1),
+                        new BlockPos(0, 1, 2), new BlockPos(3, 1, 2),
+                        new BlockPos(2, 1, 0), new BlockPos(1, Math.min(2, Math.max(1, h - 2)), 3)
+                );
+                java.util.Set<BlockPos> valveSet = new java.util.HashSet<>();
+                for (BlockPos vp : evValveCandidates) {
+                    if (valveSet.size() >= wantValves) break;
+                    if (vp.getY() < h - 1) valveSet.add(vp);
+                }
                 List<MultiblockBlueprint.BlockEntry> list = new ArrayList<>();
                 for (int y = 0; y < h; y++) {
                     for (int z = 0; z < 4; z++) {
                         for (int x = 0; x < 4; x++) {
                             boolean border = (x == 0 || x == 3 || z == 0 || z == 3);
-                            if (y == 0) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), evBlock.defaultBlockState()));
+                            BlockPos pos = new BlockPos(x, y, z);
+                            if (y == 0) list.add(new MultiblockBlueprint.BlockEntry(pos, evBlock.defaultBlockState()));
                             else if (border) {
                                 boolean corner = (x == 0 || x == 3) && (z == 0 || z == 3);
                                 BlockState st;
                                 if (y == 1 && z == 0 && x == 1) st = withFacing(evCtrl, Direction.NORTH);
-                                else if (!corner && y < h - 1 && (z == 0 || z == 3) && placedValves < wantValves) {
-                                    st = evValve.defaultBlockState();
-                                    placedValves++;
-                                } else if (!corner && y < h - 1) st = sGlass.defaultBlockState();
+                                else if (!corner && y < h - 1 && valveSet.contains(pos)) st = evValve.defaultBlockState();
+                                else if (!corner && y < h - 1) st = sGlass.defaultBlockState();
                                 else st = evBlock.defaultBlockState();
-                                list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), st));
+                                list.add(new MultiblockBlueprint.BlockEntry(pos, st));
                             }
                         }
                     }
@@ -1429,21 +1497,21 @@ public final class ConfigurableBlueprintFactory {
             ResourceLocation id = ResourceLocation.fromNamespaceAndPath("mekanism", "thermoelectric_boiler");
             register(out, new Entry(id, schema, cfg -> {
                 int s = cfg.get("size"), h = cfg.get("height"), wantValves = cfg.get("valves");
-                int placedValves = 0;
+                java.util.Set<BlockPos> valveSet = pickSymmetricWallPorts(s, s, wantValves, 1, java.util.Set.of(), true);
                 List<MultiblockBlueprint.BlockEntry> list = new ArrayList<>();
                 for (int y = 0; y < h; y++) {
                     for (int z = 0; z < s; z++) {
                         for (int x = 0; x < s; x++) {
                             int edges = (x == 0 || x == s - 1 ? 1 : 0) + (y == 0 || y == h - 1 ? 1 : 0) + (z == 0 || z == s - 1 ? 1 : 0);
-                            if (edges >= 2) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), bCasing.defaultBlockState()));
+                            BlockPos pos = new BlockPos(x, y, z);
+                            if (edges >= 2) list.add(new MultiblockBlueprint.BlockEntry(pos, bCasing.defaultBlockState()));
                             else if (edges == 1) {
-                                if (y == 1 && (z == 0 || z == s - 1) && placedValves < wantValves) {
-                                    list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), bValve.defaultBlockState()));
-                                    placedValves++;
-                                } else if (y == 0 || y == h - 1) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), bCasing.defaultBlockState()));
-                                else list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), sGlass.defaultBlockState()));
-                            } else if (y == 1) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), bHeater.defaultBlockState()));
-                            else if (y == 2) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), bDisp.defaultBlockState()));
+                                if (valveSet.contains(pos)) {
+                                    list.add(new MultiblockBlueprint.BlockEntry(pos, bValve.defaultBlockState()));
+                                } else if (y == 0 || y == h - 1) list.add(new MultiblockBlueprint.BlockEntry(pos, bCasing.defaultBlockState()));
+                                else list.add(new MultiblockBlueprint.BlockEntry(pos, sGlass.defaultBlockState()));
+                            } else if (y == 1) list.add(new MultiblockBlueprint.BlockEntry(pos, bHeater.defaultBlockState()));
+                            else if (y == 2) list.add(new MultiblockBlueprint.BlockEntry(pos, bDisp.defaultBlockState()));
                         }
                     }
                 }
@@ -1484,22 +1552,22 @@ public final class ConfigurableBlueprintFactory {
             ResourceLocation id = ResourceLocation.fromNamespaceAndPath("mekanismgenerators", "fission_reactor");
             register(out, new Entry(id, schema, cfg -> {
                 int s = cfg.get("size"), h = cfg.get("height"), wantPorts = cfg.get("ports");
-                int placedPorts = 0;
+                java.util.Set<BlockPos> portSet = pickSymmetricWallPorts(s, s, wantPorts, 1, java.util.Set.of(), true);
                 List<MultiblockBlueprint.BlockEntry> list = new ArrayList<>();
                 for (int y = 0; y < h; y++) {
                     for (int z = 0; z < s; z++) {
                         for (int x = 0; x < s; x++) {
                             int edges = (x == 0 || x == s - 1 ? 1 : 0) + (y == 0 || y == h - 1 ? 1 : 0) + (z == 0 || z == s - 1 ? 1 : 0);
-                            if (edges >= 2) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), fCasing.defaultBlockState()));
+                            BlockPos pos = new BlockPos(x, y, z);
+                            if (edges >= 2) list.add(new MultiblockBlueprint.BlockEntry(pos, fCasing.defaultBlockState()));
                             else if (edges == 1) {
-                                if (y == 1 && (z == 0 || z == s - 1) && placedPorts < wantPorts) {
-                                    list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), fPort.defaultBlockState()));
-                                    placedPorts++;
-                                } else if (y == 0 || y == h - 1) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), fCasing.defaultBlockState()));
-                                else list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), fGlass.defaultBlockState()));
+                                if (portSet.contains(pos)) {
+                                    list.add(new MultiblockBlueprint.BlockEntry(pos, fPort.defaultBlockState()));
+                                } else if (y == 0 || y == h - 1) list.add(new MultiblockBlueprint.BlockEntry(pos, fCasing.defaultBlockState()));
+                                else list.add(new MultiblockBlueprint.BlockEntry(pos, fGlass.defaultBlockState()));
                             } else if (((x + z) & 1) == 0) {
-                                if (y == h - 2) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), fRod.defaultBlockState()));
-                                else if (y >= 1 && y < h - 2) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), fFuel.defaultBlockState()));
+                                if (y == h - 2) list.add(new MultiblockBlueprint.BlockEntry(pos, fRod.defaultBlockState()));
+                                else if (y >= 1 && y < h - 2) list.add(new MultiblockBlueprint.BlockEntry(pos, fFuel.defaultBlockState()));
                             }
                         }
                     }
@@ -1525,7 +1593,7 @@ public final class ConfigurableBlueprintFactory {
             ResourceLocation id = ResourceLocation.fromNamespaceAndPath("mekanismgenerators", "industrial_turbine");
             register(out, new Entry(id, schema, cfg -> {
                 int s = cfg.get("size"), h = cfg.get("height"), wantValves = cfg.get("valves");
-                int placedValves = 0;
+                java.util.Set<BlockPos> valveSet = pickSymmetricWallPorts(s, s, wantValves, 1, java.util.Set.of(), true);
                 int cx = s / 2, cz = s / 2;
                 int complexY = h - 3;
                 List<MultiblockBlueprint.BlockEntry> list = new ArrayList<>();
@@ -1533,18 +1601,18 @@ public final class ConfigurableBlueprintFactory {
                     for (int z = 0; z < s; z++) {
                         for (int x = 0; x < s; x++) {
                             int edges = (x == 0 || x == s - 1 ? 1 : 0) + (y == 0 || y == h - 1 ? 1 : 0) + (z == 0 || z == s - 1 ? 1 : 0);
-                            if (edges >= 2) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), tCasing.defaultBlockState()));
+                            BlockPos pos = new BlockPos(x, y, z);
+                            if (edges >= 2) list.add(new MultiblockBlueprint.BlockEntry(pos, tCasing.defaultBlockState()));
                             else if (edges == 1) {
-                                if (y == 0) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), tCasing.defaultBlockState()));
-                                else if (y == h - 1 || y >= complexY + 1) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), tVent.defaultBlockState()));
-                                else if (y == 1 && (z == 0 || z == s - 1) && placedValves < wantValves) {
-                                    list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), tValve.defaultBlockState()));
-                                    placedValves++;
-                                } else list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), sGlass.defaultBlockState()));
+                                if (y == 0) list.add(new MultiblockBlueprint.BlockEntry(pos, tCasing.defaultBlockState()));
+                                else if (y == h - 1 || y >= complexY + 1) list.add(new MultiblockBlueprint.BlockEntry(pos, tVent.defaultBlockState()));
+                                else if (valveSet.contains(pos)) {
+                                    list.add(new MultiblockBlueprint.BlockEntry(pos, tValve.defaultBlockState()));
+                                } else list.add(new MultiblockBlueprint.BlockEntry(pos, sGlass.defaultBlockState()));
                             } else {
-                                if (x == cx && z == cz && y >= 1 && y < complexY) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), tRotor.defaultBlockState()));
-                                else if (y == complexY) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), (x == cx && z == cz) ? tComplex.defaultBlockState() : bDisp.defaultBlockState()));
-                                else if (y == complexY + 1 && Math.abs(x - cx) + Math.abs(z - cz) <= 1) list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), tCoil.defaultBlockState()));
+                                if (x == cx && z == cz && y >= 1 && y < complexY) list.add(new MultiblockBlueprint.BlockEntry(pos, tRotor.defaultBlockState()));
+                                else if (y == complexY) list.add(new MultiblockBlueprint.BlockEntry(pos, (x == cx && z == cz) ? tComplex.defaultBlockState() : bDisp.defaultBlockState()));
+                                else if (y == complexY + 1 && Math.abs(x - cx) + Math.abs(z - cz) <= 1) list.add(new MultiblockBlueprint.BlockEntry(pos, tCoil.defaultBlockState()));
                             }
                         }
                     }
@@ -1629,28 +1697,45 @@ public final class ConfigurableBlueprintFactory {
             int s = cfg.get("size");
             int wantIfaces = cfg.get("interfaces");
             int mid = s / 2;
-            int placedIfaces = 0;
+            BlockPos valvePos = new BlockPos(mid, 1, 0);
+            // 对称压力室接口布局：优先左右侧壁中心（保证 3×3×3 也能完美放置 2 个对称输入/输出接口！），其次背面中心与正面两侧
+            List<BlockPos> ifaceOrder = new ArrayList<>();
+            ifaceOrder.add(new BlockPos(0, 1, mid));
+            ifaceOrder.add(new BlockPos(s - 1, 1, mid));
+            ifaceOrder.add(new BlockPos(mid, 1, s - 1));
+            if (s >= 5) {
+                ifaceOrder.add(new BlockPos(mid - 1, 1, 0));
+                ifaceOrder.add(new BlockPos(mid + 1, 1, 0));
+            }
+            Map<BlockPos, Direction> ifaceDirMap = new LinkedHashMap<>();
+            int idx = 0;
+            for (BlockPos p : ifaceOrder) {
+                if (idx >= wantIfaces) break;
+                if (p.equals(valvePos)) continue;
+                Direction outward = (p.getX() == 0) ? Direction.WEST
+                        : (p.getX() == s - 1) ? Direction.EAST
+                        : (p.getZ() == 0) ? Direction.NORTH : Direction.SOUTH;
+                // 偶数索引朝室内容器方向（输入 IMPORT），奇数索引朝室外方向（输出 EXPORT）
+                ifaceDirMap.put(p, (idx % 2 == 0) ? outward.getOpposite() : outward);
+                idx++;
+            }
             List<MultiblockBlueprint.BlockEntry> list = new ArrayList<>();
             for (int y = 0; y < s; y++) {
                 for (int z = 0; z < s; z++) {
                     for (int x = 0; x < s; x++) {
                         int edges = (x == 0 || x == s - 1 ? 1 : 0) + (y == 0 || y == s - 1 ? 1 : 0) + (z == 0 || z == s - 1 ? 1 : 0);
+                        BlockPos pos = new BlockPos(x, y, z);
                         if (edges >= 2) {
-                            list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), wall.defaultBlockState()));
+                            list.add(new MultiblockBlueprint.BlockEntry(pos, wall.defaultBlockState()));
                         } else if (edges == 1) {
-                            if (y == 1 && z == 0 && x == mid) {
-                                list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), withFacing(valve, Direction.NORTH)));
-                            } else if (y == 1 && (z == 0 || z == s - 1) && placedIfaces < wantIfaces) {
-                                // 第一个接口朝室内容器方向（输入 IMPORT），第二个接口朝室外方向（输出 EXPORT）
-                                Direction ifaceDir = (z == 0)
-                                        ? (placedIfaces % 2 == 0 ? Direction.SOUTH : Direction.NORTH)
-                                        : (placedIfaces % 2 == 0 ? Direction.NORTH : Direction.SOUTH);
-                                list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), withFacing(iface, ifaceDir)));
-                                placedIfaces++;
+                            if (pos.equals(valvePos)) {
+                                list.add(new MultiblockBlueprint.BlockEntry(pos, withFacing(valve, Direction.NORTH)));
+                            } else if (ifaceDirMap.containsKey(pos)) {
+                                list.add(new MultiblockBlueprint.BlockEntry(pos, withFacing(iface, ifaceDirMap.get(pos))));
                             } else if (y == 0 || y == s - 1) {
-                                list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), wall.defaultBlockState()));
+                                list.add(new MultiblockBlueprint.BlockEntry(pos, wall.defaultBlockState()));
                             } else {
-                                list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), glass.defaultBlockState()));
+                                list.add(new MultiblockBlueprint.BlockEntry(pos, glass.defaultBlockState()));
                             }
                         }
                     }
@@ -1661,6 +1746,70 @@ public final class ConfigurableBlueprintFactory {
         }));
     }
 
+    /**
+     * 在中空立方体 y 层侧壁（非棱边位置）上按左右/前后完全对称的顺序选取指定数量的端口位置，
+     * 避免常规从左向右遍历导致端口偏向一侧的不对称外观。
+     */
+    private static java.util.Set<BlockPos> pickSymmetricWallPorts(
+            int sx,
+            int sz,
+            int count,
+            int y,
+            java.util.Set<BlockPos> reserved,
+            boolean includeSideWalls
+    ) {
+        java.util.Set<BlockPos> chosen = new java.util.LinkedHashSet<>();
+        if (count <= 0 || sx < 3 || sz < 3) {
+            return chosen;
+        }
+        int midX = sx / 2;
+        int midZ = sz / 2;
+        boolean oddCount = (count % 2 == 1);
+
+        List<BlockPos> order = new ArrayList<>();
+        // 奇数数量优先占正中，偶数数量跳过正中以保证左右绝对对称
+        if (oddCount) {
+            order.add(new BlockPos(midX, y, 0));
+            order.add(new BlockPos(midX, y, sz - 1));
+        }
+        // 正面与背面由内向外对称成对选取
+        for (int off = 1; off <= midX; off++) {
+            int lx = midX - off;
+            int rx = (sx % 2 == 1) ? (midX + off) : (midX - 1 + off);
+            if (lx >= 1 && lx < sx - 1) order.add(new BlockPos(lx, y, 0));
+            if (rx >= 1 && rx < sx - 1 && rx != lx) order.add(new BlockPos(rx, y, 0));
+            if (lx >= 1 && lx < sx - 1) order.add(new BlockPos(lx, y, sz - 1));
+            if (rx >= 1 && rx < sx - 1 && rx != lx) order.add(new BlockPos(rx, y, sz - 1));
+        }
+        if (!oddCount) {
+            order.add(new BlockPos(midX, y, 0));
+            order.add(new BlockPos(midX, y, sz - 1));
+        }
+        if (includeSideWalls) {
+            order.add(new BlockPos(0, y, midZ));
+            order.add(new BlockPos(sx - 1, y, midZ));
+            for (int off = 1; off <= midZ; off++) {
+                int az = midZ - off;
+                int bz = (sz % 2 == 1) ? (midZ + off) : (midZ - 1 + off);
+                if (az >= 1 && az < sz - 1) {
+                    order.add(new BlockPos(0, y, az));
+                    order.add(new BlockPos(sx - 1, y, az));
+                }
+                if (bz >= 1 && bz < sz - 1 && bz != az) {
+                    order.add(new BlockPos(0, y, bz));
+                    order.add(new BlockPos(sx - 1, y, bz));
+                }
+            }
+        }
+        for (BlockPos p : order) {
+            if (chosen.size() >= count) break;
+            if (!reserved.contains(p)) {
+                chosen.add(p);
+            }
+        }
+        return chosen;
+    }
+
     private static MultiblockBlueprint buildHollowBoxBlueprint(
             ResourceLocation id, String modId, String name, int sx, int sy, int sz,
             Block casing, Block glass, Block ctrl, Block port, @Nullable Block interior,
@@ -1669,27 +1818,34 @@ public final class ConfigurableBlueprintFactory {
     ) {
         List<MultiblockBlueprint.BlockEntry> list = new ArrayList<>();
         int midX = sx / 2;
-        int placedPorts = 0;
+        BlockPos ctrlPos = new BlockPos(midX, 1, 0);
+        // 若 ctrl 与 port 为同一方块（如动态储罐阀门/感应端口），按总端口数统一对称排布；否则在正面中心放主控，额外端口对称分布
+        boolean sameAsCtrl = (ctrl == port);
+        java.util.Set<BlockPos> portSet = sameAsCtrl
+                ? pickSymmetricWallPorts(sx, sz, Math.max(1, portCount), 1, java.util.Set.of(), true)
+                : pickSymmetricWallPorts(sx, sz, Math.max(0, portCount), 1, java.util.Set.of(ctrlPos), true);
         for (int y = 0; y < sy; y++) {
             for (int z = 0; z < sz; z++) {
                 for (int x = 0; x < sx; x++) {
                     int edges = (x == 0 || x == sx - 1 ? 1 : 0) + (y == 0 || y == sy - 1 ? 1 : 0) + (z == 0 || z == sz - 1 ? 1 : 0);
+                    BlockPos pos = new BlockPos(x, y, z);
                     if (edges >= 2) {
-                        list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), casing.defaultBlockState()));
+                        list.add(new MultiblockBlueprint.BlockEntry(pos, casing.defaultBlockState()));
                     } else if (edges == 1) {
-                        if (y == 1 && z == 0 && x == midX) {
-                            list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), withFacing(ctrl, Direction.NORTH)));
-                        } else if (y == 1 && (z == 0 || z == sz - 1) && placedPorts < portCount) {
-                            Direction outDir = (z == 0) ? Direction.NORTH : Direction.SOUTH;
-                            list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), withFacing(port, outDir)));
-                            placedPorts++;
+                        if (!sameAsCtrl && pos.equals(ctrlPos)) {
+                            list.add(new MultiblockBlueprint.BlockEntry(pos, withFacing(ctrl, Direction.NORTH)));
+                        } else if (portSet.contains(pos)) {
+                            Direction outDir = (z == 0) ? Direction.NORTH
+                                    : (z == sz - 1) ? Direction.SOUTH
+                                    : (x == 0) ? Direction.WEST : Direction.EAST;
+                            list.add(new MultiblockBlueprint.BlockEntry(pos, withFacing(port, outDir)));
                         } else if (y == 0 || y == sy - 1) {
-                            list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), casing.defaultBlockState()));
+                            list.add(new MultiblockBlueprint.BlockEntry(pos, casing.defaultBlockState()));
                         } else {
-                            list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), glass.defaultBlockState()));
+                            list.add(new MultiblockBlueprint.BlockEntry(pos, glass.defaultBlockState()));
                         }
                     } else if (interior != null && y == 1 && x == midX && z == sz / 2) {
-                        list.add(new MultiblockBlueprint.BlockEntry(new BlockPos(x, y, z), interior.defaultBlockState()));
+                        list.add(new MultiblockBlueprint.BlockEntry(pos, interior.defaultBlockState()));
                     }
                 }
             }

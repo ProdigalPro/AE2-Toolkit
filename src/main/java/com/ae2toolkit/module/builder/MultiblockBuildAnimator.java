@@ -12,6 +12,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -35,24 +36,28 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * 服务端平滑渐进式多方块建造动画调度器（独立于任何模组自身的成型动画）：
+ * 服务端平滑逐层平面多方块建造动画调度器（独立于任何模组自身的成型动画）：
  * <ul>
  *   <li>玩家点击一键构筑关闭界面后立即启动，材料已提前原子扣除，绝无刷物或吞料风险；</li>
- *   <li>按「非主控自底向上逐层环扫 → 最终主控核心落位」的平滑缓动节奏逐 tick 放置真实方块，
- *       同步向周边玩家下发 {@link BuildAnimationPayload} 渲染 60+ FPS 全息激光扫描面与晶振音效；</li>
- *   <li>全部方块放置完毕后，短暂定格 4 tick 让玩家看到完整未成型结构，随后再广播邻居更新、触发目标模组自身自动成型动画、
- *       无线 AE 自动入网与开放 API PostBuildHook；</li>
+ *   <li>按世界 Y 坐标自底向上将方块编组为完整水平层，并与客户端 60+ FPS 上升全息激光扫描面共享同一高度函数
+ *       {@link #computeScanY(int, int, double, int)}：每当扫描面掠过某一水平层，该层全部方块作为一个完整平面同步具现；</li>
+ *   <li>全部水平层具现完毕且扫描面冲顶后，短暂定格 4 tick 让玩家看到完整未成型结构，随后再广播邻居更新、
+ *       触发目标模组自身自动成型动画、无线 AE 自动入网与开放 API PostBuildHook；</li>
  *   <li>关服/退档时自动同步冲刷完成全部进行中任务，确保零半成品与零材料丢失。</li>
  * </ul>
  */
 public final class MultiblockBuildAnimator {
     public static final int DEFAULT_FORM_DELAY_TICKS = 4;
     private static final int EXACT_PLACE_FLAGS = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
-    private static final int MAX_PARTICLES_PER_TICK = 6;
+    private static final int MAX_PARTICLES_PER_LAYER = 16;
+    private static final double LAYER_TRIGGER_OFFSET = 0.45;
 
     private static final MultiblockBuildAnimator INSTANCE = new MultiblockBuildAnimator();
 
     public record PlacementStep(BlockPos worldPos, BlockState targetState, boolean isReorient) {
+    }
+
+    public record LayerSlice(int y, List<PlacementStep> steps) {
     }
 
     private static final class BuildJob {
@@ -66,7 +71,8 @@ public final class MultiblockBuildAnimator {
         final int sizeX;
         final int sizeY;
         final int sizeZ;
-        final List<PlacementStep> steps;
+        final List<LayerSlice> layers;
+        final int totalSteps;
         final List<BlockPos> allWorldPositions;
         final Map<BlockPos, BlockState> originalStatesForRollback;
         final Set<BlockPos> occupiedPositions;
@@ -83,7 +89,7 @@ public final class MultiblockBuildAnimator {
         final List<BlockPos> reorientedPositions = new ArrayList<>();
         final List<BlockPos> placedPositions = new ArrayList<>();
 
-        int cursor = 0;
+        int nextLayerIdx = 0;
         int elapsedTicks = 0;
         int postBuildDelay = 0;
         boolean blocksDone = false;
@@ -99,7 +105,8 @@ public final class MultiblockBuildAnimator {
                 int sizeX,
                 int sizeY,
                 int sizeZ,
-                List<PlacementStep> steps,
+                List<LayerSlice> layers,
+                int totalSteps,
                 List<BlockPos> allWorldPositions,
                 Map<BlockPos, BlockState> originalStatesForRollback,
                 boolean creative,
@@ -119,7 +126,8 @@ public final class MultiblockBuildAnimator {
             this.sizeX = Math.max(1, sizeX);
             this.sizeY = Math.max(1, sizeY);
             this.sizeZ = Math.max(1, sizeZ);
-            this.steps = steps;
+            this.layers = layers;
+            this.totalSteps = totalSteps;
             this.allWorldPositions = allWorldPositions;
             this.originalStatesForRollback = originalStatesForRollback;
             this.occupiedPositions = new HashSet<>(allWorldPositions.size());
@@ -132,7 +140,7 @@ public final class MultiblockBuildAnimator {
             this.extractedFromAe = extractedFromAe;
             this.extractedFromInv = extractedFromInv;
             this.chalkCheck = chalkCheck;
-            this.buildTicks = computeDurationTicks(steps.size());
+            this.buildTicks = computeDurationTicksForLayers(Math.max(this.sizeY, layers.size()));
             this.formDelayTicks = DEFAULT_FORM_DELAY_TICKS;
         }
     }
@@ -151,7 +159,18 @@ public final class MultiblockBuildAnimator {
     }
 
     /**
-     * 自适应平滑建造总时长（tick）：小型结构约 1.1~1.5s，中型结构约 1.7~2.5s，超大型结构封顶 4.0s。
+     * 按结构层高计算的平面上升总时长（tick）：
+     * 3 层约 1.2s，4 层约 1.4s，5 层约 1.6s，18 层大型结构约 3.6s，封顶 4.0s。
+     */
+    public static int computeDurationTicksForLayers(int layerCount) {
+        if (layerCount <= 1) {
+            return 16;
+        }
+        return Math.max(18, Math.min(80, (int) Math.round(8.0 + Math.pow(layerCount, 0.78) * 6.8)));
+    }
+
+    /**
+     * 兼容保留：按操作数估算建造时长（tick）。
      */
     public static int computeDurationTicks(int totalOps) {
         if (totalOps <= 1) {
@@ -167,6 +186,20 @@ public final class MultiblockBuildAnimator {
         double p = Math.max(0.0, Math.min(1.0, normalizedTime));
         double smooth = p * p * (3.0 - 2.0 * p);
         return 0.25 * p + 0.75 * smooth;
+    }
+
+    /**
+     * 服务端逐层具现与客户端 60+ FPS 扫描面共享的精确水平扫描高度函数。
+     */
+    public static double computeScanY(int minY, int sizeY, double elapsedTicks, int buildTicks) {
+        int clampedSizeY = Math.max(1, sizeY);
+        if (buildTicks <= 0 || elapsedTicks >= buildTicks) {
+            return minY + clampedSizeY;
+        }
+        if (elapsedTicks <= 0.0) {
+            return minY;
+        }
+        return minY + computeEasedProgress(elapsedTicks / (double) buildTicks) * clampedSizeY;
     }
 
     /**
@@ -187,31 +220,48 @@ public final class MultiblockBuildAnimator {
     }
 
     /**
-     * 按「非主控自底向上逐层环扫 → 最终主控核心落位」对放置列表排序，
-     * 同层内先实体支撑块再附着异形块，并按围绕结构中心的方位角环扫，呈现出平滑的 3D 打印建造感。
+     * 按世界 Y 坐标自底向上将所有放置步骤编组为完整水平层；
+     * 同层内先实体支撑块、再附着异形块、最后主控方块，确保整层在同一 tick 同步成片具现且无附着脱落。
      */
-    public static void sortStepsForSmoothBuild(
-            List<PlacementStep> steps,
-            double centerX,
-            double centerZ
-    ) {
-        steps.sort(Comparator
-                .comparingInt((PlacementStep s) -> isControllerPhase(s.targetState()) ? 1 : 0)
-                .thenComparingInt(s -> s.worldPos().getY())
-                .thenComparingInt(s -> isAttachableSubTier(s.targetState()) ? 1 : 0)
-                .thenComparingDouble(s -> Math.atan2(
-                        (s.worldPos().getZ() + 0.5) - centerZ,
-                        (s.worldPos().getX() + 0.5) - centerX
-                ))
+    public static List<LayerSlice> groupStepsByLayer(List<PlacementStep> steps) {
+        TreeMap<Integer, List<PlacementStep>> byY = new TreeMap<>();
+        for (PlacementStep step : steps) {
+            byY.computeIfAbsent(step.worldPos().getY(), k -> new ArrayList<>()).add(step);
+        }
+        Comparator<PlacementStep> withinLayer = Comparator
+                .comparingInt((PlacementStep s) -> layerSubOrder(s.targetState()))
                 .thenComparingInt(s -> s.worldPos().getZ())
-                .thenComparingInt(s -> s.worldPos().getX()));
+                .thenComparingInt(s -> s.worldPos().getX());
+        List<LayerSlice> slices = new ArrayList<>(byY.size());
+        for (Map.Entry<Integer, List<PlacementStep>> e : byY.entrySet()) {
+            List<PlacementStep> layerSteps = e.getValue();
+            layerSteps.sort(withinLayer);
+            slices.add(new LayerSlice(e.getKey(), List.copyOf(layerSteps)));
+        }
+        return List.copyOf(slices);
     }
 
-    private static boolean isControllerPhase(BlockState state) {
-        return MultiblockBuilderService.isLikelyControllerBlock(state.getBlock());
+    private static int layerSubOrder(@Nullable BlockState state) {
+        if (state == null) {
+            return 0;
+        }
+        if (isControllerPhase(state)) {
+            return 2;
+        }
+        if (isAttachableSubTier(state)) {
+            return 1;
+        }
+        return 0;
     }
 
-    private static boolean isAttachableSubTier(BlockState state) {
+    private static boolean isControllerPhase(@Nullable BlockState state) {
+        return state != null && MultiblockBuilderService.isLikelyControllerBlock(state.getBlock());
+    }
+
+    private static boolean isAttachableSubTier(@Nullable BlockState state) {
+        if (state == null) {
+            return false;
+        }
         Block block = state.getBlock();
         return block instanceof StairBlock
                 || block instanceof SlabBlock
@@ -284,13 +334,11 @@ public final class MultiblockBuildAnimator {
             steps.add(new PlacementStep(e.relPos().immutable(), e.state(), true));
         }
 
-        double centerX = minPos.getX() + sizeX * 0.5;
-        double centerZ = minPos.getZ() + sizeZ * 0.5;
-        sortStepsForSmoothBuild(steps, centerX, centerZ);
+        List<LayerSlice> layers = groupStepsByLayer(steps);
 
         BuildJob job = new BuildJob(
                 level, player, tool, payload, bp, origin, minPos, sizeX, sizeY, sizeZ,
-                steps, allWorldPositions, originalStatesForRollback,
+                layers, steps.size(), allWorldPositions, originalStatesForRollback,
                 creative, aeStorage, source, extractedFromAe, extractedFromInv, chalkCheck
         );
         this.activeJobs.add(job);
@@ -338,8 +386,11 @@ public final class MultiblockBuildAnimator {
         this.activeJobs.clear();
         for (BuildJob job : snapshot) {
             try {
-                while (job.cursor < job.steps.size()) {
-                    placeStep(job, job.steps.get(job.cursor++));
+                while (job.nextLayerIdx < job.layers.size()) {
+                    LayerSlice slice = job.layers.get(job.nextLayerIdx++);
+                    for (PlacementStep step : slice.steps()) {
+                        placeStep(job, step);
+                    }
                 }
                 finalizeJob(job, false);
             } catch (Throwable t) {
@@ -353,48 +404,48 @@ public final class MultiblockBuildAnimator {
     private boolean stepJob(BuildJob job) {
         if (!job.blocksDone) {
             job.elapsedTicks++;
-            int targetCount = computeEasedTargetCount(job.elapsedTicks, job.buildTicks, job.steps.size());
-            int placedThisTick = 0;
-            int particlesThisTick = 0;
-            BlockPos lastPlacedPos = null;
+            double scanY = computeScanY(job.minPos.getY(), job.sizeY, job.elapsedTicks, job.buildTicks);
+            int layersMaterializedThisTick = 0;
+            int lastMaterializedY = job.minPos.getY();
 
-            while (job.cursor < targetCount && job.cursor < job.steps.size()) {
-                PlacementStep step = job.steps.get(job.cursor++);
-                placeStep(job, step);
-                placedThisTick++;
-                lastPlacedPos = step.worldPos();
+            while (job.nextLayerIdx < job.layers.size()) {
+                LayerSlice slice = job.layers.get(job.nextLayerIdx);
+                if (slice.y() + LAYER_TRIGGER_OFFSET > scanY && job.elapsedTicks < job.buildTicks) {
+                    break;
+                }
+                // 整层水平平面在同一 tick 一次性具现，紧随上升激光扫描面推进
+                for (PlacementStep step : slice.steps()) {
+                    placeStep(job, step);
+                }
+                job.nextLayerIdx++;
+                layersMaterializedThisTick++;
+                lastMaterializedY = slice.y();
+                spawnLayerPerimeterParticles(job, slice.y());
+            }
 
-                if (particlesThisTick < MAX_PARTICLES_PER_TICK
-                        && (targetCount - job.cursor < MAX_PARTICLES_PER_TICK || placedThisTick == 1 || placedThisTick % 2 == 0)) {
-                    BlockPos p = step.worldPos();
-                    job.level.sendParticles(
-                            ParticleTypes.END_ROD,
-                            p.getX() + 0.5, p.getY() + 0.5, p.getZ() + 0.5,
-                            1, 0.18, 0.18, 0.18, 0.01
-                    );
-                    particlesThisTick++;
+            if (layersMaterializedThisTick > 0) {
+                double cx = job.minPos.getX() + job.sizeX * 0.5;
+                double cz = job.minPos.getZ() + job.sizeZ * 0.5;
+                float layerRatio = (float) job.nextLayerIdx / (float) Math.max(1, job.layers.size());
+                float pitch = 0.85F + 0.70F * layerRatio;
+                job.level.playSound(null, cx, lastMaterializedY + 0.5, cz,
+                        SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.BLOCKS, 0.36F, pitch);
+
+                if (job.nextLayerIdx < job.layers.size()) {
+                    ServerPlayer player = findOnlinePlayer(job);
+                    if (player != null) {
+                        int placed = job.placedPositions.size();
+                        int pct = Math.min(99, (int) Math.round((placed * 100.0) / Math.max(1, job.totalSteps)));
+                        player.displayClientMessage(Component.translatable(
+                                "ae2toolkit.builder.msg.building_progress",
+                                job.blueprint.displayName(), pct, placed, job.totalSteps
+                        ).withStyle(ChatFormatting.AQUA), true);
+                    }
                 }
             }
 
-            if (placedThisTick > 0 && lastPlacedPos != null && (job.elapsedTicks % 3 == 1 || job.cursor >= job.steps.size())) {
-                float progress = (float) job.cursor / (float) Math.max(1, job.steps.size());
-                float pitch = 0.85F + 0.65F * progress;
-                job.level.playSound(null, lastPlacedPos, SoundEvents.AMETHYST_BLOCK_CHIME,
-                        SoundSource.BLOCKS, 0.28F, pitch);
-            }
-
-            if (job.elapsedTicks % 4 == 0 && job.cursor < job.steps.size()) {
-                ServerPlayer player = findOnlinePlayer(job);
-                if (player != null) {
-                    int pct = Math.min(99, (int) Math.round((job.cursor * 100.0) / Math.max(1, job.steps.size())));
-                    player.displayClientMessage(Component.translatable(
-                            "ae2toolkit.builder.msg.building_progress",
-                            job.blueprint.displayName(), pct, job.cursor, job.steps.size()
-                    ).withStyle(ChatFormatting.AQUA), true);
-                }
-            }
-
-            if (job.cursor >= job.steps.size()) {
+            // 等待全部水平层放置完毕且扫描平面完整升至顶面，再进入 4 tick 定格与成型阶段
+            if (job.nextLayerIdx >= job.layers.size() && job.elapsedTicks >= job.buildTicks) {
                 job.blocksDone = true;
                 job.postBuildDelay = job.formDelayTicks;
             }
@@ -409,6 +460,43 @@ public final class MultiblockBuildAnimator {
 
         finalizeJob(job, true);
         return true;
+    }
+
+    /**
+     * 在刚具现完成的水平层外框周界播撒一圈均匀粒子，强化「随平面逐层成型」的视觉反馈。
+     */
+    private static void spawnLayerPerimeterParticles(BuildJob job, int y) {
+        double py = y + 0.5;
+        double x0 = job.minPos.getX();
+        double z0 = job.minPos.getZ();
+        double sx = job.sizeX;
+        double sz = job.sizeZ;
+        double perimeter = 2.0 * (sx + sz);
+        int count = Math.max(4, Math.min(MAX_PARTICLES_PER_LAYER, (int) Math.round(perimeter)));
+
+        for (int i = 0; i < count; i++) {
+            double dist = (perimeter * i) / count;
+            double px;
+            double pz;
+            if (dist < sx) {
+                px = x0 + dist;
+                pz = z0;
+            } else if (dist < sx + sz) {
+                px = x0 + sx;
+                pz = z0 + (dist - sx);
+            } else if (dist < 2.0 * sx + sz) {
+                px = x0 + sx - (dist - sx - sz);
+                pz = z0 + sz;
+            } else {
+                px = x0;
+                pz = z0 + sz - (dist - 2.0 * sx - sz);
+            }
+            job.level.sendParticles(
+                    ParticleTypes.END_ROD,
+                    px, py, pz,
+                    1, 0.06, 0.04, 0.06, 0.008
+            );
+        }
     }
 
     private void placeStep(BuildJob job, PlacementStep step) {

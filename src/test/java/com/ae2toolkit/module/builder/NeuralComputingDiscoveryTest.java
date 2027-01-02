@@ -100,6 +100,42 @@ class NeuralComputingDiscoveryTest {
         assertFalse(NeuralComputingDiscovery.isEdgePos(1, 1, 0, 5, 4, 5)); // front wall non-edge
     }
 
+    @Test
+    void schemeASymmetricVentPlacementAvoidsLopsidedCornerCasing() {
+        // Lv3 (5x4x5, minVents=8): 顶面内区 3x3 共 9 格，方案 A 应填满外圈 8 格散热口并让正中 (2,3,2) 留为外壳
+        var lv3 = new NeuralComputingDiscovery.TierSpec("lv3", 3, 2, 1, 2, 5, 8, 32.0);
+        Map<BlockPos, NeuralComputingDiscovery.ShellRole> lv3Layout = NeuralComputingDiscovery.planShellLayout(
+                lv3, 8, true, true, 1, true, 1, true, 0);
+        assertEquals(NeuralComputingDiscovery.ShellRole.CASING, lv3Layout.get(new BlockPos(2, 3, 2)),
+                "Lv3 top center (2,3,2) should stay CASING for perfect 8-vent ring symmetry");
+        for (int x = 1; x <= 3; x++) {
+            for (int z = 1; z <= 3; z++) {
+                if (x == 2 && z == 2) continue;
+                assertEquals(NeuralComputingDiscovery.ShellRole.VENT, lv3Layout.get(new BlockPos(x, 3, z)),
+                        "Lv3 top inner ring cell (" + x + ",3," + z + ") should be VENT");
+            }
+        }
+
+        // Lv2 (3x4x3, minVents=4): 顶面四条棱中点对称放 4 个散热口，正中 (1,3,1) 留为外壳
+        var lv2 = new NeuralComputingDiscovery.TierSpec("lv2", 2, 1, 1, 2, 3, 4, 16.0);
+        Map<BlockPos, NeuralComputingDiscovery.ShellRole> lv2Layout = NeuralComputingDiscovery.planShellLayout(
+                lv2, 4, true, true, 1, true, 1, true, 0);
+        assertEquals(NeuralComputingDiscovery.ShellRole.CASING, lv2Layout.get(new BlockPos(1, 3, 1)),
+                "Lv2 top center (1,3,1) should stay CASING for 4-vent cross symmetry");
+        for (BlockPos p : List.of(
+                new BlockPos(1, 3, 0), new BlockPos(1, 3, 2),
+                new BlockPos(0, 3, 1), new BlockPos(2, 3, 1))) {
+            assertEquals(NeuralComputingDiscovery.ShellRole.VENT, lv2Layout.get(p),
+                    "Lv2 top edge midpoint " + p + " should be VENT");
+        }
+
+        // Lv1 (3x3x3, minVents=1): 奇数 1 个散热口放于顶面正中 (1,2,1)
+        var lv1 = new NeuralComputingDiscovery.TierSpec("lv1", 1, 1, 1, 1, 3, 1, 8.0);
+        Map<BlockPos, NeuralComputingDiscovery.ShellRole> lv1Layout = NeuralComputingDiscovery.planShellLayout(
+                lv1, 1, true, true, 1, true, 1, true, 0);
+        assertEquals(NeuralComputingDiscovery.ShellRole.VENT, lv1Layout.get(new BlockPos(1, 2, 1)));
+    }
+
     /**
      * 精确复现 {@code com.neuralcomputing.block.entity.ComputeCoreBlockEntity.validateStructure()} 算法，
      * 校验旋转后的蓝图在游戏内 100% 通过官方多方块成型检查。
