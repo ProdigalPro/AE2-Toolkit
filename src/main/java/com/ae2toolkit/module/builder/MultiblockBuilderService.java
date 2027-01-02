@@ -149,9 +149,11 @@ public final class MultiblockBuilderService {
         if (bp != null) {
             MEStorage aeStorage = online ? grid.getStorageService().getInventory() : null;
             for (Item item : bp.materialCounts().keySet()) {
-                long total = countInPlayerInventory(player.getInventory(), item);
+                ItemStack exactStack = PackMultiblockDiscovery.resolveExactMaterialStack(bp, item);
+                long total = countInPlayerInventory(player.getInventory(), item, exactStack);
                 if (aeStorage != null) {
-                    total += aeStorage.getAvailableStacks().get(AEItemKey.of(item));
+                    AEItemKey key = exactStack != null ? AEItemKey.of(exactStack) : AEItemKey.of(item);
+                    total += aeStorage.getAvailableStacks().get(key);
                 }
                 stockMap.put(BuiltInRegistries.ITEM.getKey(item), total);
             }
@@ -311,12 +313,17 @@ public final class MultiblockBuilderService {
             for (Map.Entry<Item, Integer> req : needed.entrySet()) {
                 Item item = req.getKey();
                 int reqCount = req.getValue();
-                long avail = countInPlayerInventory(player.getInventory(), item);
+                ItemStack exactStack = PackMultiblockDiscovery.resolveExactMaterialStack(bp, item);
+                AEItemKey aeKey = exactStack != null ? AEItemKey.of(exactStack) : AEItemKey.of(item);
+                long avail = countInPlayerInventory(player.getInventory(), item, exactStack);
                 if (aeStorage != null) {
-                    avail += aeStorage.extract(AEItemKey.of(item), reqCount, Actionable.SIMULATE, source);
+                    avail += aeStorage.extract(aeKey, reqCount, Actionable.SIMULATE, source);
                 }
                 if (avail < reqCount) {
-                    missingList.add(item.getDescription().getString() + " ×" + (reqCount - avail));
+                    String label = exactStack != null
+                            ? exactStack.getHoverName().getString()
+                            : item.getDescription().getString();
+                    missingList.add(label + " ×" + (reqCount - avail));
                 }
             }
             if (!missingList.isEmpty()) {
@@ -338,15 +345,17 @@ public final class MultiblockBuilderService {
             for (Map.Entry<Item, Integer> req : needed.entrySet()) {
                 Item item = req.getKey();
                 long remaining = req.getValue();
+                ItemStack exactStack = PackMultiblockDiscovery.resolveExactMaterialStack(bp, item);
+                AEItemKey aeKey = exactStack != null ? AEItemKey.of(exactStack) : AEItemKey.of(item);
                 if (aeStorage != null && remaining > 0) {
-                    long taken = aeStorage.extract(AEItemKey.of(item), remaining, Actionable.MODULATE, source);
+                    long taken = aeStorage.extract(aeKey, remaining, Actionable.MODULATE, source);
                     if (taken > 0) {
                         extractedFromAe.put(item, taken);
                         remaining -= taken;
                     }
                 }
                 if (remaining > 0) {
-                    int takenInv = consumeFromPlayerInventory(player.getInventory(), item, (int) remaining);
+                    int takenInv = consumeFromPlayerInventory(player.getInventory(), item, exactStack, (int) remaining);
                     if (takenInv > 0) {
                         extractedFromInv.put(item, takenInv);
                         remaining -= takenInv;
@@ -354,9 +363,10 @@ public final class MultiblockBuilderService {
                 }
                 if (remaining > 0) {
                     // 并发变化导致不足，完整退还已扣材料
-                    refundMaterials(player, aeStorage, source, extractedFromAe, extractedFromInv);
+                    refundMaterials(player, bp, aeStorage, source, extractedFromAe, extractedFromInv);
                     player.displayClientMessage(Component.translatable("ae2toolkit.builder.msg.missing_materials",
-                            item.getDescription().getString()).withStyle(ChatFormatting.RED), true);
+                            exactStack != null ? exactStack.getHoverName().getString() : item.getDescription().getString())
+                            .withStyle(ChatFormatting.RED), true);
                     return;
                 }
             }
@@ -559,6 +569,12 @@ public final class MultiblockBuilderService {
         // 1.5 Neural Computing（神经算力网络）：放置后立即调用 ComputeCoreBlockEntity.revalidateNow() 成型并绑定输入仓/超节点
         if (NeuralComputingDiscovery.SPECIAL_KIND.equals(kind) || NeuralComputingDiscovery.MOD_ID.equals(bp.modId())) {
             NeuralComputingDiscovery.tryAutoForm(level, placedPositions);
+            return;
+        }
+
+        // 1.6 Modular Machinery Reborn（模块化机械：重生）：为通用控制器绑定自定义 machineId 并同步至客户端
+        if ("mmreborn".equals(kind)) {
+            PackMultiblockDiscovery.bindPlacedMmrController(level, bp.id(), placedPositions);
             return;
         }
 
@@ -889,27 +905,43 @@ public final class MultiblockBuilderService {
             Map<Item, Long> fromAe,
             Map<Item, Integer> fromInv
     ) {
+        refundMaterials(player, null, aeStorage, source, fromAe, fromInv);
+    }
+
+    static void refundMaterials(
+            ServerPlayer player,
+            @Nullable MultiblockBlueprint bp,
+            @Nullable MEStorage aeStorage,
+            IActionSource source,
+            Map<Item, Long> fromAe,
+            Map<Item, Integer> fromInv
+    ) {
         for (Map.Entry<Item, Long> e : fromAe.entrySet()) {
             long amt = e.getValue();
+            ItemStack exactStack = PackMultiblockDiscovery.resolveExactMaterialStack(bp, e.getKey());
+            AEItemKey aeKey = exactStack != null ? AEItemKey.of(exactStack) : AEItemKey.of(e.getKey());
             if (aeStorage != null) {
-                long inserted = aeStorage.insert(AEItemKey.of(e.getKey()), amt, Actionable.MODULATE, source);
+                long inserted = aeStorage.insert(aeKey, amt, Actionable.MODULATE, source);
                 amt -= inserted;
             }
             if (amt > 0) {
-                giveBackToPlayer(player, e.getKey(), (int) amt);
+                giveBackToPlayer(player, e.getKey(), exactStack, (int) amt);
             }
         }
         for (Map.Entry<Item, Integer> e : fromInv.entrySet()) {
-            giveBackToPlayer(player, e.getKey(), e.getValue());
+            ItemStack exactStack = PackMultiblockDiscovery.resolveExactMaterialStack(bp, e.getKey());
+            giveBackToPlayer(player, e.getKey(), exactStack, e.getValue());
         }
     }
 
-    private static void giveBackToPlayer(ServerPlayer player, Item item, int count) {
+    private static void giveBackToPlayer(ServerPlayer player, Item item, @Nullable ItemStack exactTemplate, int count) {
         int remaining = count;
         int maxStack = Math.max(1, item.getDefaultMaxStackSize());
         while (remaining > 0) {
             int chunk = Math.min(remaining, maxStack);
-            ItemStack stack = new ItemStack(item, chunk);
+            ItemStack stack = exactTemplate != null
+                    ? exactTemplate.copyWithCount(chunk)
+                    : new ItemStack(item, chunk);
             if (!player.getInventory().add(stack)) {
                 player.drop(stack, false);
             }
@@ -974,28 +1006,35 @@ public final class MultiblockBuilderService {
         return null;
     }
 
-    private static long countInPlayerInventory(Inventory inv, Item item) {
+    private static long countInPlayerInventory(Inventory inv, Item item, @Nullable ItemStack exactTemplate) {
         long count = 0L;
         for (int i = 0; i < inv.getContainerSize(); i++) {
             ItemStack s = inv.getItem(i);
-            if (!s.isEmpty() && s.is(item)) {
+            if (!s.isEmpty() && matchesMaterialStack(s, item, exactTemplate)) {
                 count += s.getCount();
             }
         }
         return count;
     }
 
-    private static int consumeFromPlayerInventory(Inventory inv, Item item, int amount) {
+    private static int consumeFromPlayerInventory(Inventory inv, Item item, @Nullable ItemStack exactTemplate, int amount) {
         int remaining = amount;
         for (int i = 0; i < inv.getContainerSize() && remaining > 0; i++) {
             ItemStack s = inv.getItem(i);
-            if (!s.isEmpty() && s.is(item)) {
+            if (!s.isEmpty() && matchesMaterialStack(s, item, exactTemplate)) {
                 int take = Math.min(remaining, s.getCount());
                 s.shrink(take);
                 remaining -= take;
             }
         }
         return amount - remaining;
+    }
+
+    private static boolean matchesMaterialStack(ItemStack candidate, Item item, @Nullable ItemStack exactTemplate) {
+        if (exactTemplate != null) {
+            return ItemStack.isSameItemSameComponents(candidate, exactTemplate);
+        }
+        return candidate.is(item);
     }
 
     static ItemStack findHeldBuilder(ServerPlayer player) {

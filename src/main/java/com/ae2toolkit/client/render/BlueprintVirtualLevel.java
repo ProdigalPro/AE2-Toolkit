@@ -25,9 +25,10 @@ public final class BlueprintVirtualLevel implements BlockAndTintGetter {
     private final int height;
     private final @Nullable BlockAndTintGetter delegate;
     private final @Nullable BlockPos tintAnchor;
+    private final @Nullable Map<BlockPos, BlockEntity> virtualBlockEntities;
 
     public BlueprintVirtualLevel(Map<BlockPos, BlockState> blocks, int minY, int height, @Nullable BlockAndTintGetter delegate) {
-        this(blocks, minY, height, delegate, null);
+        this(blocks, minY, height, delegate, null, null);
     }
 
     public BlueprintVirtualLevel(
@@ -37,11 +38,23 @@ public final class BlueprintVirtualLevel implements BlockAndTintGetter {
             @Nullable BlockAndTintGetter delegate,
             @Nullable BlockPos tintAnchor
     ) {
+        this(blocks, minY, height, delegate, tintAnchor, null);
+    }
+
+    public BlueprintVirtualLevel(
+            Map<BlockPos, BlockState> blocks,
+            int minY,
+            int height,
+            @Nullable BlockAndTintGetter delegate,
+            @Nullable BlockPos tintAnchor,
+            @Nullable Map<BlockPos, BlockEntity> virtualBlockEntities
+    ) {
         this.blocks = blocks;
         this.minY = minY;
         this.height = Math.max(16, height);
         this.delegate = delegate;
         this.tintAnchor = tintAnchor != null ? tintAnchor.immutable() : null;
+        this.virtualBlockEntities = virtualBlockEntities;
     }
 
     @Override
@@ -87,7 +100,7 @@ public final class BlueprintVirtualLevel implements BlockAndTintGetter {
     @Override
     @Nullable
     public BlockEntity getBlockEntity(BlockPos pos) {
-        return null;
+        return this.virtualBlockEntities != null ? this.virtualBlockEntities.get(pos) : null;
     }
 
     @Override

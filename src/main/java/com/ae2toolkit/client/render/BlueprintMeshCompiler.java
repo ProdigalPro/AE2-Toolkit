@@ -410,12 +410,12 @@ public final class BlueprintMeshCompiler {
 
         // 3. 超巨型结构（>20,000 可见块，如双星调度中枢）：使用真实方块图集贴图极速 VBO（绝不使用纯色方块！）
         if (filtered.size() > DETAILED_SURFACE_LIMIT) {
-            VertexBuffer[] fastTexPair = compileFastTexturedBlockVbos(filtered, stateMap, blueprint.sizeY());
+            VertexBuffer[] fastTexPair = compileFastTexturedBlockVbos(blueprint, filtered, stateMap, blueprint.sizeY(), mode);
             return new CompiledMesh(fastTexPair[0], fastTexPair[1], gvtCore, List.copyOf(animated), filtered.size());
         }
 
         // 4. 常规及大型多方块（<=20,000 可见块）：完整 BakedModel + CTM + 多层 RenderType 真实贴图 VBO
-        VertexBuffer[] texPair = compileTexturedBlockVbos(filtered, stateMap, blueprint.sizeY(), mode);
+        VertexBuffer[] texPair = compileTexturedBlockVbos(blueprint, filtered, stateMap, blueprint.sizeY(), mode);
         return new CompiledMesh(texPair[0], texPair[1], gvtCore, List.copyOf(animated), filtered.size());
     }
 
@@ -539,6 +539,7 @@ public final class BlueprintMeshCompiler {
     }
 
     private static VertexBuffer[] compileTexturedBlockVbos(
+            MultiblockBlueprint blueprint,
             List<MultiblockBlueprint.BlockEntry> entries,
             Map<BlockPos, BlockState> stateMap,
             int sizeY,
@@ -548,7 +549,11 @@ public final class BlueprintMeshCompiler {
         BlockRenderDispatcher dispatcher = mc.getBlockRenderer();
         ModelBlockRenderer modelRenderer = dispatcher.getModelRenderer();
         BlockPos tintAnchor = mc.player != null ? mc.player.blockPosition() : BlockPos.ZERO;
-        BlueprintVirtualLevel virtualLevel = new BlueprintVirtualLevel(stateMap, 0, Math.max(16, sizeY + 2), mc.level, tintAnchor);
+        Map<BlockPos, BlockEntity> virtualBes = com.ae2toolkit.module.builder.PackMultiblockDiscovery
+                .createMmrPreviewBlockEntities(blueprint, stateMap, mode);
+        BlueprintVirtualLevel virtualLevel = new BlueprintVirtualLevel(
+                stateMap, 0, Math.max(16, sizeY + 2), mc.level, tintAnchor, virtualBes
+        );
         RandomSource random = RandomSource.create(42L);
         PoseStack pose = new PoseStack();
 
@@ -572,7 +577,7 @@ public final class BlueprintMeshCompiler {
                     BlockPos pos = entry.relPos();
                     BlockState state = entry.state();
                     BakedModel model = modelCache.computeIfAbsent(state, dispatcher::getBlockModel);
-                    ModelData baseModelData = buildSpecialPreviewModelData(state, pos, stateMap, mode);
+                    ModelData baseModelData = buildSpecialPreviewModelData(state, pos, stateMap, mode, virtualBes);
                     ModelData modelData = baseModelData;
                     try {
                         modelData = model.getModelData(virtualLevel, pos, state, baseModelData);
@@ -652,8 +657,22 @@ public final class BlueprintMeshCompiler {
             BlockState state,
             BlockPos pos,
             Map<BlockPos, BlockState> stateMap,
-            MultiblockBlueprint.PreviewMode mode
+            MultiblockBlueprint.PreviewMode mode,
+            @Nullable Map<BlockPos, BlockEntity> virtualBes
     ) {
+        if (virtualBes != null) {
+            BlockEntity vbe = virtualBes.get(pos);
+            if (vbe != null) {
+                try {
+                    ModelData md = vbe.getModelData();
+                    if (md != null && md != ModelData.EMPTY) {
+                        return md;
+                    }
+                } catch (Throwable ignored) {
+                    // fall through
+                }
+            }
+        }
         if (state.getBlock() instanceof appeng.block.qnb.QuantumBaseBlock
                 && Boolean.TRUE.equals(state.getValue(appeng.block.qnb.QuantumBaseBlock.FORMED))) {
             java.util.EnumSet<Direction> adjacent = java.util.EnumSet.noneOf(Direction.class);
@@ -676,14 +695,20 @@ public final class BlueprintMeshCompiler {
     }
 
     private static VertexBuffer[] compileFastTexturedBlockVbos(
+            MultiblockBlueprint blueprint,
             List<MultiblockBlueprint.BlockEntry> entries,
             Map<BlockPos, BlockState> stateMap,
-            int sizeY
+            int sizeY,
+            MultiblockBlueprint.PreviewMode mode
     ) {
         Minecraft mc = Minecraft.getInstance();
         BlockRenderDispatcher dispatcher = mc.getBlockRenderer();
         BlockPos tintAnchor = mc.player != null ? mc.player.blockPosition() : BlockPos.ZERO;
-        BlueprintVirtualLevel virtualLevel = new BlueprintVirtualLevel(stateMap, 0, Math.max(16, sizeY + 2), mc.level, tintAnchor);
+        Map<BlockPos, BlockEntity> virtualBes = com.ae2toolkit.module.builder.PackMultiblockDiscovery
+                .createMmrPreviewBlockEntities(blueprint, stateMap, mode);
+        BlueprintVirtualLevel virtualLevel = new BlueprintVirtualLevel(
+                stateMap, 0, Math.max(16, sizeY + 2), mc.level, tintAnchor, virtualBes
+        );
         RandomSource random = RandomSource.create(42L);
         Map<BlockState, CachedBlockFaces> faceCache = new IdentityHashMap<>();
 

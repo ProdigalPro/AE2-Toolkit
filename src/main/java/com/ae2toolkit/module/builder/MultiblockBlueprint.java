@@ -641,6 +641,33 @@ public final class MultiblockBlueprint {
     }
 
     /**
+     * 根据玩家面朝方向与旋转后占地尺寸计算世界原点 {@code (minX, minY, minZ)}：
+     * 使多方块始终居中落在玩家正前方 {@code anchorPos} 处，且沿玩家视线方向向前延伸（绝不落到身后或偏到侧面）。
+     */
+    public static BlockPos computePlayerFacingOrigin(
+            BlockPos anchorPos,
+            int rotSizeX,
+            int rotSizeZ,
+            @Nullable Direction playerHorizontalFacing
+    ) {
+        int sx = Math.max(1, rotSizeX);
+        int sz = Math.max(1, rotSizeZ);
+        if (playerHorizontalFacing == null || !playerHorizontalFacing.getAxis().isHorizontal()) {
+            return anchorPos.immutable();
+        }
+        int ax = anchorPos.getX();
+        int ay = anchorPos.getY();
+        int az = anchorPos.getZ();
+        return switch (playerHorizontalFacing) {
+            case SOUTH -> new BlockPos(ax - (sx - 1) / 2, ay, az);
+            case NORTH -> new BlockPos(ax - (sx - 1) / 2, ay, az - (sz - 1));
+            case EAST -> new BlockPos(ax, ay, az - (sz - 1) / 2);
+            case WEST -> new BlockPos(ax - (sx - 1), ay, az - (sz - 1) / 2);
+            default -> anchorPos.immutable();
+        };
+    }
+
+    /**
      * 安全设置方块的朝向属性（同时兼容 {@code DirectionProperty} 与 {@code EnumProperty<Direction>}）。
      */
     @SuppressWarnings({"rawtypes", "unchecked"})

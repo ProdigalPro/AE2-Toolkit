@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -25,6 +26,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.tags.TagKey;
@@ -34,6 +36,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.neoforged.fml.ModList;
@@ -50,6 +53,9 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class PackMultiblockDiscovery {
     private static final int MAX_BLOCKS_PER_BLUEPRINT = 150_000;
+    private static final int MAX_MMR_INGREDIENT_OPTIONS = 128;
+    private static final Map<ResourceLocation, ResourceLocation> MMR_BLUEPRINT_TO_MACHINE_ID = new ConcurrentHashMap<>();
+    private static final Map<ResourceLocation, Integer> MMR_BLUEPRINT_TO_COLOR = new ConcurrentHashMap<>();
 
     private PackMultiblockDiscovery() {
     }
@@ -498,6 +504,7 @@ public final class PackMultiblockDiscovery {
             Object blocksObj = blocksField.get(null);
             if (!(machinesObj instanceof Map<?, ?> machinesMap)) return;
             Map<?, ?> controllerMap = (blocksObj instanceof Map<?, ?> m) ? m : Map.of();
+            Block defaultControllerBlock = resolveDefaultMmrControllerBlock();
 
             for (Map.Entry<?, ?> e : machinesMap.entrySet()) {
                 if (!(e.getKey() instanceof ResourceLocation machineId) || e.getValue() == null) continue;
@@ -515,9 +522,13 @@ public final class PackMultiblockDiscovery {
                 if (ctrlObj instanceof Block b && b != Blocks.AIR) {
                     controllerBlock = b;
                 }
+                if (controllerBlock == null) {
+                    controllerBlock = defaultControllerBlock;
+                }
 
                 List<MultiblockBlueprint.BlockEntry> entries = new ArrayList<>();
                 List<List<Block>> replaceGroups = new ArrayList<>();
+                Map<BlockPos, List<Block>> rawPosReplaceGroups = new LinkedHashMap<>();
                 Set<String> seenGroups = new LinkedHashSet<>();
                 boolean hasOrigin = false;
 
@@ -535,8 +546,11 @@ public final class PackMultiblockDiscovery {
                     entries.add(new MultiblockBlueprint.BlockEntry(relPos, states.get(0)));
                     if (states.size() > 1) {
                         List<Block> grp = uniqueBlocks(states);
-                        if (grp.size() > 1 && seenGroups.add(groupKey(grp))) {
-                            replaceGroups.add(grp);
+                        if (grp.size() > 1) {
+                            rawPosReplaceGroups.put(relPos.immutable(), grp);
+                            if (seenGroups.add(groupKey(grp))) {
+                                replaceGroups.add(grp);
+                            }
                         }
                     }
                 }
@@ -546,21 +560,42 @@ public final class PackMultiblockDiscovery {
                 }
                 if (entries.size() <= 1 || entries.size() > MAX_BLOCKS_PER_BLUEPRINT) continue;
 
+                ItemStack controllerStack = makeMmrControllerItemStack(machineId, controllerBlock);
                 String name = resolveComponentOrFallback(invokeNoArg(machine, "getName"),
                         MultiblockCatalog.resolveGenericMultiblockName("modular_machinery_reborn", machineId.getPath(),
-                                controllerBlock != null ? new ItemStack(controllerBlock) : ItemStack.EMPTY));
+                                controllerStack));
                 ResourceLocation bpId = ResourceLocation.fromNamespaceAndPath("modular_machinery_reborn",
                         "mmr_" + machineId.getNamespace() + "_" + machineId.getPath());
+                MMR_BLUEPRINT_TO_MACHINE_ID.put(bpId, machineId);
+                Object colorObj = invokeNoArg(machine, "getMachineColor");
+                if (colorObj instanceof Integer mcInt) {
+                    MMR_BLUEPRINT_TO_COLOR.put(bpId, mcInt);
+                }
                 if (!replaceGroups.isEmpty()) {
                     MultiblockBlockPalette.registerDynamicGroups(bpId, replaceGroups);
                 }
-                ItemStack icon = controllerBlock != null ? new ItemStack(controllerBlock) : ItemStack.EMPTY;
+                if (!rawPosReplaceGroups.isEmpty()) {
+                    // 按与 MultiblockBlueprint 构造器完全相同的 (minX, minY, minZ) 规范化坐标后注册单格白名单
+                    int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+                    for (MultiblockBlueprint.BlockEntry be : entries) {
+                        BlockPos p = be.relPos();
+                        if (p.getX() < minX) minX = p.getX();
+                        if (p.getY() < minY) minY = p.getY();
+                        if (p.getZ() < minZ) minZ = p.getZ();
+                    }
+                    Map<BlockPos, List<Block>> normPosGroups = new LinkedHashMap<>(rawPosReplaceGroups.size());
+                    for (Map.Entry<BlockPos, List<Block>> pe : rawPosReplaceGroups.entrySet()) {
+                        BlockPos p = pe.getKey();
+                        normPosGroups.put(new BlockPos(p.getX() - minX, p.getY() - minY, p.getZ() - minZ), pe.getValue());
+                    }
+                    MultiblockBlockPalette.registerDynamicPosGroups(bpId, normPosGroups);
+                }
                 out.putIfAbsent(bpId, new MultiblockBlueprint(
                         bpId,
                         "modular_machinery_reborn",
                         MultiblockCatalog.resolveModDisplayName("modular_machinery_reborn"),
                         name,
-                        icon,
+                        controllerStack,
                         "mmreborn",
                         entries
                 ));
@@ -570,24 +605,277 @@ public final class PackMultiblockDiscovery {
         }
     }
 
-    private static List<BlockState> extractMmrIngredientStates(Object ingredient) {
-        List<BlockState> out = new ArrayList<>();
+    @Nullable
+    private static Block resolveDefaultMmrControllerBlock() {
+        Block reg = BuiltInRegistries.BLOCK.get(
+                ResourceLocation.fromNamespaceAndPath("modular_machinery_reborn", "controller"));
+        if (reg != null && reg != Blocks.AIR) {
+            return reg;
+        }
         try {
-            Object listObj = invokeNoArg(ingredient, "getAll");
-            if (listObj instanceof Collection<?> col) {
-                for (Object pbs : col) {
-                    if (pbs == null) continue;
-                    Object stObj = invokeNoArg(pbs, "getBlockState");
-                    if (stObj instanceof BlockState st && !st.isAir()) {
-                        out.add(st);
-                        if (out.size() >= 16) break;
+            Class<?> regCls = Class.forName("es.degrassi.mmreborn.common.registration.BlockRegistration");
+            Object holder = regCls.getField("CONTROLLER").get(null);
+            Object blk = invokeNoArg(holder, "get");
+            if (blk instanceof Block b && b != Blocks.AIR) {
+                return b;
+            }
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        return null;
+    }
+
+    @Nullable
+    public static ResourceLocation getMmrMachineId(@Nullable ResourceLocation blueprintId) {
+        if (blueprintId == null) {
+            return null;
+        }
+        return MMR_BLUEPRINT_TO_MACHINE_ID.get(blueprintId);
+    }
+
+    /**
+     * 构造带精确 {@code MACHINE_DATA} 组件的 MMR 控制器物品（自定义方块机器返回专属控制器，通用控制器返回绑定 machineId 的物品）。
+     */
+    public static ItemStack makeMmrControllerItemStack(@Nullable ResourceLocation machineId, @Nullable Block fallbackBlock) {
+        if (machineId != null) {
+            try {
+                Class<?> itemCls = Class.forName("es.degrassi.mmreborn.common.item.ControllerItem");
+                Method make = itemCls.getMethod("makeMachineItem", ResourceLocation.class);
+                Object res = make.invoke(null, machineId);
+                if (res instanceof ItemStack stack && !stack.isEmpty()) {
+                    return stack;
+                }
+            } catch (Throwable ignored) {
+                // fallback below
+            }
+        }
+        return (fallbackBlock != null && fallbackBlock != Blocks.AIR)
+                ? new ItemStack(fallbackBlock)
+                : ItemStack.EMPTY;
+    }
+
+    /**
+     * 若待查询的物品是某张 MMR 蓝图的通用控制器，返回带目标 {@code MACHINE_DATA} 组件的精确 {@link ItemStack}，
+     * 以便生存模式 AE 库存查询、扣料与回滚准确匹配自定义机器控制器。
+     */
+    @Nullable
+    public static ItemStack resolveExactMaterialStack(@Nullable MultiblockBlueprint bp, @Nullable Item item) {
+        if (bp == null || item == null || item == Items.AIR) {
+            return null;
+        }
+        if (!"mmreborn".equals(bp.specialKind())) {
+            return null;
+        }
+        ResourceLocation itemId = BuiltInRegistries.ITEM.getKey(item);
+        if (itemId == null
+                || !"modular_machinery_reborn".equals(itemId.getNamespace())
+                || !"controller".equals(itemId.getPath())) {
+            return null;
+        }
+        ResourceLocation machineId = getMmrMachineId(bp.id());
+        if (machineId == null) {
+            return null;
+        }
+        ItemStack exact = makeMmrControllerItemStack(machineId, null);
+        return (!exact.isEmpty() && exact.is(item)) ? exact : null;
+    }
+
+    /**
+     * 建造完成后将刚放置的 MMR {@code MachineControllerEntity} 绑定到目标 {@code machineId} 并同步至客户端，
+     * 解决通用控制器放置后默认为 {@code dummy} 而无法识别结构的问题。
+     */
+    public static void bindPlacedMmrController(
+            ServerLevel level,
+            @Nullable ResourceLocation blueprintId,
+            List<BlockPos> placedPositions
+    ) {
+        ResourceLocation machineId = getMmrMachineId(blueprintId);
+        if (level == null || machineId == null || placedPositions == null || placedPositions.isEmpty()) {
+            return;
+        }
+        try {
+            Class<?> ctrlBeCls = Class.forName("es.degrassi.mmreborn.common.entity.MachineControllerEntity");
+            Method setMachine = ctrlBeCls.getMethod("setMachine", ResourceLocation.class);
+            for (BlockPos pos : placedPositions) {
+                if (!level.isLoaded(pos)) continue;
+                BlockEntity be = level.getBlockEntity(pos);
+                if (be != null && ctrlBeCls.isInstance(be)) {
+                    setMachine.invoke(be, machineId);
+                    be.setChanged();
+                    level.updateNeighborsAt(pos, level.getBlockState(pos).getBlock());
+                }
+            }
+        } catch (Throwable t) {
+            Ae2Toolkit.LOGGER.debug("[ae2toolkit] Failed to bind MMR controller {}: {}", machineId, t.toString());
+        }
+    }
+
+    /**
+     * 拆除特殊方块实体时保留其关键身份数据组件（例如 MMR 通用控制器的 {@code MACHINE_DATA}），
+     * 避免拆除后变成空白 dummy 控制器。
+     */
+    public static ItemStack extractSpecialBlockItemStack(
+            ServerLevel level,
+            BlockPos pos,
+            BlockState state,
+            @Nullable BlockEntity be
+    ) {
+        if (be != null && "es.degrassi.mmreborn.common.entity.MachineControllerEntity".equals(be.getClass().getName())) {
+            Object idObj = invokeNoArg(be, "getId");
+            if (idObj instanceof ResourceLocation machineId) {
+                ItemStack exact = makeMmrControllerItemStack(machineId, state.getBlock());
+                if (!exact.isEmpty()) {
+                    return exact;
+                }
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    /**
+     * 为 Modular Machinery Reborn 的「构筑后 / 运行态」预览构建轻量虚拟方块实体表：
+     * 为所有 {@code BlockDynamicColor} 组件写入该机器的 {@code machineColor}，为主控制器写入 {@code id} 与 {@code formed=true}，
+     * 让客户端 {@code BlockColors} 与 {@code ModelData} 原生呈现与真实成型完全一致的着色与贴图效果！
+     */
+    @Nullable
+    public static Map<BlockPos, BlockEntity> createMmrPreviewBlockEntities(
+            @Nullable MultiblockBlueprint bp,
+            Map<BlockPos, BlockState> stateMap,
+            MultiblockBlueprint.PreviewMode mode
+    ) {
+        if (bp == null || mode == MultiblockBlueprint.PreviewMode.BEFORE_BUILD
+                || !"mmreborn".equals(bp.specialKind())
+                || stateMap == null || stateMap.isEmpty()) {
+            return null;
+        }
+        ResourceLocation machineId = getMmrMachineId(bp.id());
+        Integer colorObj = MMR_BLUEPRINT_TO_COLOR.get(bp.id());
+        if (colorObj == null && machineId != null) {
+            colorObj = queryLiveMmrMachineColor(machineId);
+            if (colorObj != null) {
+                MMR_BLUEPRINT_TO_COLOR.put(bp.id(), colorObj);
+            }
+        }
+        if (machineId == null && colorObj == null) {
+            return null;
+        }
+        int machineColor = colorObj != null ? colorObj : 0xFFFFFF;
+        try {
+            Class<?> dynColorCls = Class.forName("es.degrassi.mmreborn.common.block.BlockDynamicColor");
+            Class<?> ctrlBeCls = Class.forName("es.degrassi.mmreborn.common.entity.MachineControllerEntity");
+            Class<?> colorBeCls = Class.forName("es.degrassi.mmreborn.common.entity.base.ColorableMachineComponentEntity");
+            Field idField = ctrlBeCls.getDeclaredField("id");
+            idField.setAccessible(true);
+            Field formedField = ctrlBeCls.getDeclaredField("formed");
+            formedField.setAccessible(true);
+            Field colorField = colorBeCls.getDeclaredField("definedColor");
+            colorField.setAccessible(true);
+
+            Map<BlockPos, BlockEntity> out = new LinkedHashMap<>();
+            for (Map.Entry<BlockPos, BlockState> e : stateMap.entrySet()) {
+                BlockState st = e.getValue();
+                if (st == null || st.isAir()) continue;
+                Block blk = st.getBlock();
+                if (!dynColorCls.isInstance(blk) || !(blk instanceof net.minecraft.world.level.block.EntityBlock eb)) {
+                    continue;
+                }
+                try {
+                    BlockEntity be = eb.newBlockEntity(e.getKey(), st);
+                    if (be == null) continue;
+                    if (ctrlBeCls.isInstance(be)) {
+                        if (machineId != null) {
+                            idField.set(be, machineId);
+                        }
+                        formedField.setBoolean(be, true);
+                        out.put(e.getKey(), be);
+                    } else if (colorBeCls.isInstance(be)) {
+                        colorField.setInt(be, machineColor);
+                        out.put(e.getKey(), be);
                     }
+                } catch (Throwable ignored) {
+                    // skip individual BE creation error
+                }
+            }
+            return out.isEmpty() ? null : out;
+        } catch (Throwable t) {
+            Ae2Toolkit.LOGGER.debug("[ae2toolkit] MMR preview BE creation skipped: {}", t.toString());
+            return null;
+        }
+    }
+
+    @Nullable
+    private static Integer queryLiveMmrMachineColor(ResourceLocation machineId) {
+        try {
+            Class<?> mmrCls = Class.forName("es.degrassi.mmreborn.ModularMachineryReborn");
+            Object machinesObj = mmrCls.getField("MACHINES").get(null);
+            if (machinesObj instanceof Map<?, ?> map) {
+                Object machine = map.get(machineId);
+                Object color = invokeNoArg(machine, "getMachineColor");
+                if (color instanceof Integer c) {
+                    return c;
                 }
             }
         } catch (Throwable ignored) {
             // ignore
         }
+        return null;
+    }
+
+    private static List<BlockState> extractMmrIngredientStates(Object ingredient) {
+        List<BlockState> out = new ArrayList<>();
+        Set<Block> seenBlocks = new LinkedHashSet<>();
+        try {
+            // 1. 先读取 BlockIngredient 已展开的 PartialBlockState（保留作者显式声明的首选方块顺序，如 FLEX_HATCH 首项 casing_plain）
+            Object listObj = invokeNoArg(ingredient, "getAll");
+            collectPartialStates(listObj, out, seenBlocks);
+
+            // 2. 兼容插入顺序：若 BlockIngredient 构造早于方块标签绑定，insertedStates / insertedTags 可能尚未完全展开进 getAll()
+            collectPartialStates(readField(ingredient, "insertedStates"), out, seenBlocks);
+            collectMmrTagStates(readField(ingredient, "insertedTags"), out, seenBlocks);
+            collectMmrTagStates(readField(ingredient, "tags"), out, seenBlocks);
+        } catch (Throwable ignored) {
+            // ignore
+        }
         return out;
+    }
+
+    private static void collectPartialStates(@Nullable Object colObj, List<BlockState> out, Set<Block> seenBlocks) {
+        if (!(colObj instanceof Collection<?> col)) {
+            return;
+        }
+        for (Object pbs : col) {
+            if (pbs == null || out.size() >= MAX_MMR_INGREDIENT_OPTIONS) break;
+            Object stObj = invokeNoArg(pbs, "getBlockState");
+            if (stObj instanceof BlockState st && !st.isAir() && seenBlocks.add(st.getBlock())) {
+                out.add(st);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void collectMmrTagStates(@Nullable Object tagsObj, List<BlockState> out, Set<Block> seenBlocks) {
+        if (!(tagsObj instanceof Collection<?> tags)) {
+            return;
+        }
+        for (Object tagObj : tags) {
+            if (!(tagObj instanceof TagKey<?> rawKey) || out.size() >= MAX_MMR_INGREDIENT_OPTIONS) continue;
+            try {
+                TagKey<Block> blockTag = (TagKey<Block>) rawKey;
+                Optional<?> namedOpt = BuiltInRegistries.BLOCK.getTag(blockTag);
+                if (namedOpt.isPresent() && namedOpt.get() instanceof Iterable<?> holders) {
+                    for (Object hObj : holders) {
+                        if (out.size() >= MAX_MMR_INGREDIENT_OPTIONS) break;
+                        if (hObj instanceof Holder<?> holder && holder.value() instanceof Block blk && blk != Blocks.AIR) {
+                            if (seenBlocks.add(blk)) {
+                                out.add(blk.defaultBlockState());
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                // ignore non-block tag
+            }
+        }
     }
 
     // =========================================================================

@@ -20,6 +20,7 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class MultiblockBlockPalette {
     private static final Map<ResourceLocation, List<List<Block>>> DYNAMIC_GROUPS = new ConcurrentHashMap<>();
+    private static final Map<ResourceLocation, Map<BlockPos, List<Block>>> DYNAMIC_POS_GROUPS = new ConcurrentHashMap<>();
 
     private MultiblockBlockPalette() {
     }
@@ -42,8 +43,27 @@ public final class MultiblockBlockPalette {
         });
     }
 
+    /**
+     * 为指定蓝图注册按规范化相对坐标区分的动态合法替换白名单（例如 MMR 中输入总线位仅允许输入总线、通用槽位允许 FLEX_HATCH）。
+     */
+    public static void registerDynamicPosGroups(ResourceLocation blueprintId, Map<BlockPos, List<Block>> posGroups) {
+        if (blueprintId == null || posGroups == null || posGroups.isEmpty()) {
+            return;
+        }
+        Map<BlockPos, List<Block>> copy = new LinkedHashMap<>(posGroups.size());
+        for (Map.Entry<BlockPos, List<Block>> e : posGroups.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null && e.getValue().size() > 1) {
+                copy.put(e.getKey().immutable(), List.copyOf(e.getValue()));
+            }
+        }
+        if (!copy.isEmpty()) {
+            DYNAMIC_POS_GROUPS.put(blueprintId, Map.copyOf(copy));
+        }
+    }
+
     public static void clearDynamicGroups() {
         DYNAMIC_GROUPS.clear();
+        DYNAMIC_POS_GROUPS.clear();
     }
 
     /**
@@ -88,7 +108,17 @@ public final class MultiblockBlockPalette {
                 return ncAllowed;
             }
         }
-        // 2. 查询数据驱动 JSON / MMR / CustomMachinery 动态采集的替换组
+        // 2. 优先查询按坐标精确注册的动态替换组（如 MMR 每个槽位独立的 #tag / FLEX_HATCH 合法候选）
+        if (relPos != null) {
+            Map<BlockPos, List<Block>> posMap = DYNAMIC_POS_GROUPS.get(bp.id());
+            if (posMap != null) {
+                List<Block> posGroup = posMap.get(relPos);
+                if (posGroup != null && posGroup.size() > 1) {
+                    return posGroup;
+                }
+            }
+        }
+        // 2.5 查询数据驱动 JSON / MMR / CustomMachinery 动态采集的通用替换组
         List<List<Block>> dynGroups = DYNAMIC_GROUPS.get(bp.id());
         if (dynGroups != null) {
             for (List<Block> group : dynGroups) {

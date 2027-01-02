@@ -37,6 +37,7 @@ class MultiblockBuilderTest {
         assertEquals("AE2 更多机器", MultiblockCatalog.resolveModDisplayName("ae2mm"));
         assertEquals("AE2 时空科技", MultiblockCatalog.resolveModDisplayName("ae2ts"));
         assertEquals("神经算力网络", MultiblockCatalog.resolveModDisplayName("neuralcomputing"));
+        assertEquals("模块化机械：重生", MultiblockCatalog.resolveModDisplayName("modular_machinery_reborn"));
         assertEquals("未知模组", MultiblockCatalog.resolveModDisplayName(""));
     }
 
@@ -452,6 +453,21 @@ class MultiblockBuilderTest {
         Rotation eastToSouth = MultiblockBlueprint.rotationForFrontFacing(
                 net.minecraft.core.Direction.EAST, net.minecraft.core.Direction.SOUTH);
         assertEquals(Rotation.CLOCKWISE_90, eastToSouth);
+
+        // 四个朝向放置投影原点：始终居中落在玩家正前方且向远离玩家方向延伸，绝不跑到身后或偏到侧面
+        BlockPos anchor = new BlockPos(10, 64, 20);
+        // 玩家朝北 (-Z)：z ∈ [16..20]，x ∈ [8..12]（中心 x=10，正面 z=20 紧贴光标）
+        assertEquals(new BlockPos(8, 64, 16),
+                MultiblockBlueprint.computePlayerFacingOrigin(anchor, 5, 5, net.minecraft.core.Direction.NORTH));
+        // 玩家朝南 (+Z)：z ∈ [20..24]，x ∈ [8..12]（中心 x=10，正面 z=20 紧贴光标）
+        assertEquals(new BlockPos(8, 64, 20),
+                MultiblockBlueprint.computePlayerFacingOrigin(anchor, 5, 5, net.minecraft.core.Direction.SOUTH));
+        // 玩家朝东 (+X)：x ∈ [10..14]，z ∈ [18..22]（中心 z=20，正面 x=10 紧贴光标）
+        assertEquals(new BlockPos(10, 64, 18),
+                MultiblockBlueprint.computePlayerFacingOrigin(anchor, 5, 5, net.minecraft.core.Direction.EAST));
+        // 玩家朝西 (-X)：x ∈ [6..10]，z ∈ [18..22]（中心 z=20，正面 x=10 紧贴光标）
+        assertEquals(new BlockPos(6, 64, 18),
+                MultiblockBlueprint.computePlayerFacingOrigin(anchor, 5, 5, net.minecraft.core.Direction.WEST));
     }
 
     @Test

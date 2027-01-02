@@ -862,9 +862,14 @@ public final class MultiblockBuildAnimator {
         if (be != null) {
             MultiblockDismantleService.extractBlockEntityContents(job.level, pos, be, job.recovered);
         }
-        Item blockItem = state.getBlock().asItem();
-        if (blockItem != Items.AIR) {
-            job.recovered.add(new ItemStack(blockItem, 1));
+        ItemStack specialStack = PackMultiblockDiscovery.extractSpecialBlockItemStack(job.level, pos, state, be);
+        if (!specialStack.isEmpty()) {
+            job.recovered.add(specialStack);
+        } else {
+            Item blockItem = state.getBlock().asItem();
+            if (blockItem != Items.AIR) {
+                job.recovered.add(new ItemStack(blockItem, 1));
+            }
         }
         job.level.removeBlockEntity(pos);
         job.level.setBlock(pos, Blocks.AIR.defaultBlockState(), EXACT_PLACE_FLAGS);
@@ -1108,7 +1113,7 @@ public final class MultiblockBuildAnimator {
         ServerPlayer player = findOnlinePlayer(job);
         if (!job.creative && player != null) {
             MultiblockBuilderService.refundMaterials(
-                    player, job.aeStorage, job.actionSource, job.extractedFromAe, job.extractedFromInv
+                    player, job.blueprint, job.aeStorage, job.actionSource, job.extractedFromAe, job.extractedFromInv
             );
         }
         if (player != null) {

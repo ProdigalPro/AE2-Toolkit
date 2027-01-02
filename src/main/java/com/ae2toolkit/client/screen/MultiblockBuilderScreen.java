@@ -108,6 +108,7 @@ public class MultiblockBuilderScreen extends Screen {
     private int lastPreviewVx, lastPreviewVy, lastPreviewVw, lastPreviewVh;
     private @Nullable MultiblockBlueprint.BlockEntry hoveredPreviewEntry;
     private boolean popupOpen = false;
+    private int popupScroll = 0;
     private int popupX, popupY, popupW, popupH;
     private @Nullable BlockPos popupTargetPos;
     private @Nullable net.minecraft.world.level.block.Block popupTargetBlock;
@@ -825,13 +826,20 @@ public class MultiblockBuilderScreen extends Screen {
         boolean sameBlueprint = proj.isActive()
                 && proj.getActiveBlueprint() != null
                 && this.selectedBlueprint.id().equals(proj.getActiveBlueprint().id());
+        net.minecraft.core.Direction playerDir = mc.player != null ? mc.player.getDirection() : null;
         Rotation rot = sameBlueprint
                 ? proj.getActiveRotation()
-                : this.selectedBlueprint.defaultRotationFacingPlayer(mc.player != null ? mc.player.getDirection() : null);
+                : this.selectedBlueprint.defaultRotationFacingPlayer(playerDir);
+        BlockPos targetOrigin = MultiblockBlueprint.computePlayerFacingOrigin(
+                this.suggestedOrigin,
+                this.selectedBlueprint.rotatedSizeX(rot),
+                this.selectedBlueprint.rotatedSizeZ(rot),
+                playerDir
+        );
         proj.project(
                 this.selectedBlueprint,
                 mc.level.dimension().location(),
-                this.suggestedOrigin,
+                targetOrigin,
                 rot,
                 this.layerMode,
                 this.layerFilter,
@@ -842,7 +850,7 @@ public class MultiblockBuilderScreen extends Screen {
             mc.player.displayClientMessage(Component.translatable(
                     "ae2toolkit.builder.msg.projected",
                     this.selectedBlueprint.displayName(),
-                    this.suggestedOrigin.toShortString()
+                    targetOrigin.toShortString()
             ).withStyle(ChatFormatting.WHITE), true);
         }
         onClose();
@@ -856,10 +864,18 @@ public class MultiblockBuilderScreen extends Screen {
                 && proj.getActiveOrigin() != null
                 && proj.getActiveBlueprint() != null
                 && this.selectedBlueprint.id().equals(proj.getActiveBlueprint().id());
-        BlockPos targetOrigin = matchingProj ? proj.getActiveOrigin() : this.suggestedOrigin;
+        net.minecraft.core.Direction playerDir = mc.player != null ? mc.player.getDirection() : null;
         Rotation rot = matchingProj
                 ? proj.getActiveRotation()
-                : this.selectedBlueprint.defaultRotationFacingPlayer(mc.player != null ? mc.player.getDirection() : null);
+                : this.selectedBlueprint.defaultRotationFacingPlayer(playerDir);
+        BlockPos targetOrigin = matchingProj
+                ? proj.getActiveOrigin()
+                : MultiblockBlueprint.computePlayerFacingOrigin(
+                        this.suggestedOrigin,
+                        this.selectedBlueprint.rotatedSizeX(rot),
+                        this.selectedBlueprint.rotatedSizeZ(rot),
+                        playerDir
+                );
         PacketDistributor.sendToServer(new BuilderActionPayload(
                 BuilderActionPayload.Action.BUILD_STRUCTURE,
                 this.selectedBlueprint.id(),
@@ -881,10 +897,18 @@ public class MultiblockBuilderScreen extends Screen {
                 && proj.getActiveOrigin() != null
                 && proj.getActiveBlueprint() != null
                 && this.selectedBlueprint.id().equals(proj.getActiveBlueprint().id());
-        BlockPos targetOrigin = matchingProj ? proj.getActiveOrigin() : this.suggestedOrigin;
+        net.minecraft.core.Direction playerDir = mc.player != null ? mc.player.getDirection() : null;
         Rotation rot = matchingProj
                 ? proj.getActiveRotation()
-                : this.selectedBlueprint.defaultRotationFacingPlayer(mc.player != null ? mc.player.getDirection() : null);
+                : this.selectedBlueprint.defaultRotationFacingPlayer(playerDir);
+        BlockPos targetOrigin = matchingProj
+                ? proj.getActiveOrigin()
+                : MultiblockBlueprint.computePlayerFacingOrigin(
+                        this.suggestedOrigin,
+                        this.selectedBlueprint.rotatedSizeX(rot),
+                        this.selectedBlueprint.rotatedSizeZ(rot),
+                        playerDir
+                );
         boolean toAe = MultiblockDismantleService.isRecycleToAe(findClientHeldBuilder());
         PacketDistributor.sendToServer(new DismantleActionPayload(
                 DismantleActionPayload.Action.SCAN_PROJECTION,
@@ -1418,6 +1442,7 @@ public class MultiblockBuilderScreen extends Screen {
         this.popupTargetBlock = blk;
         this.popupOptions = opts;
         this.popupSingleBlockMode = true; // 每次右键打开均默认仅替换选中的单个方块，防止误改全部同类方块
+        this.popupScroll = 0;
 
         int maxTextW = this.font.width("替换：" + blk.getName().getString());
         for (net.minecraft.world.level.block.Block opt : opts) {
@@ -1535,22 +1560,36 @@ public class MultiblockBuilderScreen extends Screen {
         g.drawCenteredString(this.font, DiagnosticTheme.truncateToWidth(this.font, scopeLabel, this.popupW - 8),
                 this.popupX + this.popupW / 2, scopeY + 3, hoverScope ? DiagnosticTheme.TEXT_INVERTED : DiagnosticTheme.TEXT_SECONDARY);
 
-        // 合法替换选项列表
+        // 合法替换选项列表（支持滚轮翻页，兼容含 30+ 选项的 FLEX_HATCH 槽位）
         int listTop = this.popupY + 32;
         int visibleCount = Math.min(this.popupOptions.size(), 9);
+        int maxScroll = Math.max(0, this.popupOptions.size() - visibleCount);
+        this.popupScroll = Math.max(0, Math.min(maxScroll, this.popupScroll));
+        boolean scrollable = maxScroll > 0;
+        int rowRight = this.popupX + this.popupW - (scrollable ? 7 : 2);
         for (int i = 0; i < visibleCount; i++) {
-            net.minecraft.world.level.block.Block opt = this.popupOptions.get(i);
+            int optIdx = this.popupScroll + i;
+            if (optIdx >= this.popupOptions.size()) break;
+            net.minecraft.world.level.block.Block opt = this.popupOptions.get(optIdx);
             int ry = listTop + i * 18;
             boolean current = (opt == this.popupTargetBlock);
-            boolean hovered = mouseX >= this.popupX + 2 && mouseX < this.popupX + this.popupW - 2
+            boolean hovered = mouseX >= this.popupX + 2 && mouseX < rowRight
                     && mouseY >= ry && mouseY < ry + 18;
-            int bg = hovered ? DiagnosticTheme.BTN_BG_INVERTED : (current ? DiagnosticTheme.ROW_SELECTED : (i % 2 == 0 ? DiagnosticTheme.ROW_EVEN : DiagnosticTheme.ROW_ODD));
-            g.fill(this.popupX + 2, ry, this.popupX + this.popupW - 2, ry + 17, bg);
+            int bg = hovered ? DiagnosticTheme.BTN_BG_INVERTED : (current ? DiagnosticTheme.ROW_SELECTED : (optIdx % 2 == 0 ? DiagnosticTheme.ROW_EVEN : DiagnosticTheme.ROW_ODD));
+            g.fill(this.popupX + 2, ry, rowRight, ry + 17, bg);
 
             g.renderItem(new ItemStack(opt), this.popupX + 4, ry + 1);
             String label = (current ? "✓ " : "") + opt.getName().getString();
-            g.drawString(this.font, DiagnosticTheme.truncateToWidth(this.font, label, this.popupW - 28),
+            g.drawString(this.font, DiagnosticTheme.truncateToWidth(this.font, label, rowRight - (this.popupX + 25)),
                     this.popupX + 23, ry + 5, hovered ? DiagnosticTheme.TEXT_INVERTED : (current ? DiagnosticTheme.TEXT_EMPHASIS : DiagnosticTheme.TEXT_PRIMARY), false);
+        }
+        if (scrollable) {
+            int trackX = this.popupX + this.popupW - 5;
+            int trackH = visibleCount * 18 - 1;
+            g.fill(trackX, listTop, trackX + 3, listTop + trackH, DiagnosticTheme.SCROLL_TRACK);
+            int thumbH = Math.max(12, Math.round(trackH * ((float) visibleCount / this.popupOptions.size())));
+            int thumbY = listTop + Math.round((trackH - thumbH) * ((float) this.popupScroll / maxScroll));
+            g.fill(trackX, thumbY, trackX + 3, thumbY + thumbH, DiagnosticTheme.SCROLL_THUMB_HOVER);
         }
 
         // 底部恢复默认按钮（当存在替换项时显示）
@@ -1969,11 +2008,12 @@ public class MultiblockBuilderScreen extends Screen {
                 int listTop = this.popupY + 32;
                 int visibleCount = Math.min(this.popupOptions.size(), 9);
                 if (mouseY >= listTop && mouseY < listTop + visibleCount * 18) {
-                    int idx = (int) Math.floor((mouseY - listTop) / 18.0);
-                    if (idx >= 0 && idx < visibleCount && this.popupTargetBlock != null) {
+                    int row = (int) Math.floor((mouseY - listTop) / 18.0);
+                    int optIdx = this.popupScroll + row;
+                    if (row >= 0 && row < visibleCount && optIdx >= 0 && optIdx < this.popupOptions.size() && this.popupTargetBlock != null) {
                         applyBlockReplacementFromPopup(
                                 this.popupTargetBlock, this.popupTargetPos,
-                                this.popupOptions.get(idx), this.popupSingleBlockMode
+                                this.popupOptions.get(optIdx), this.popupSingleBlockMode
                         );
                         return true;
                     }
@@ -2174,6 +2214,16 @@ public class MultiblockBuilderScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        // 0. 右键替换弹窗滚轮滚动
+        if (this.popupOpen
+                && mouseX >= this.popupX && mouseX <= this.popupX + this.popupW
+                && mouseY >= this.popupY && mouseY <= this.popupY + this.popupH) {
+            int maxScroll = Math.max(0, this.popupOptions.size() - 9);
+            if (maxScroll > 0) {
+                this.popupScroll = Math.max(0, Math.min(maxScroll, this.popupScroll + (scrollY > 0 ? -1 : 1)));
+            }
+            return true;
+        }
         // 左栏模组列表滚动
         if (mouseX >= this.modX && mouseX <= this.modX + this.modW
                 && mouseY >= this.modY && mouseY <= this.modY + this.modH) {

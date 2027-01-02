@@ -77,6 +77,7 @@ public final class MultiblockCatalog {
             Map.entry("industrialforegoing", "工业先锋"),
             Map.entry("ars_nouveau", "新生魔艺"),
             Map.entry("modular_machinery", "模块化机械"),
+            Map.entry("modular_machinery_reborn", "模块化机械：重生"),
             Map.entry("molecularmanipulator", "万象构序：超限"),
             Map.entry("omnisequence", "万象构序：超限"),
             Map.entry("neuralcomputing", "神经算力网络")
