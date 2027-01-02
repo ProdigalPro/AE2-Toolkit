@@ -821,10 +821,14 @@ public class MultiblockBuilderScreen extends Screen {
         if (this.selectedBlueprint == null) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
-        Rotation rot = MultiblockProjectionManager.getInstance().isActive()
-                ? MultiblockProjectionManager.getInstance().getActiveRotation()
-                : Rotation.NONE;
-        MultiblockProjectionManager.getInstance().project(
+        MultiblockProjectionManager proj = MultiblockProjectionManager.getInstance();
+        boolean sameBlueprint = proj.isActive()
+                && proj.getActiveBlueprint() != null
+                && this.selectedBlueprint.id().equals(proj.getActiveBlueprint().id());
+        Rotation rot = sameBlueprint
+                ? proj.getActiveRotation()
+                : this.selectedBlueprint.defaultRotationFacingPlayer(mc.player != null ? mc.player.getDirection() : null);
+        proj.project(
                 this.selectedBlueprint,
                 mc.level.dimension().location(),
                 this.suggestedOrigin,
@@ -846,13 +850,16 @@ public class MultiblockBuilderScreen extends Screen {
 
     private void triggerBuildFromAe() {
         if (this.selectedBlueprint == null) return;
+        Minecraft mc = Minecraft.getInstance();
         MultiblockProjectionManager proj = MultiblockProjectionManager.getInstance();
         boolean matchingProj = proj.isActive()
                 && proj.getActiveOrigin() != null
                 && proj.getActiveBlueprint() != null
                 && this.selectedBlueprint.id().equals(proj.getActiveBlueprint().id());
         BlockPos targetOrigin = matchingProj ? proj.getActiveOrigin() : this.suggestedOrigin;
-        Rotation rot = matchingProj ? proj.getActiveRotation() : Rotation.NONE;
+        Rotation rot = matchingProj
+                ? proj.getActiveRotation()
+                : this.selectedBlueprint.defaultRotationFacingPlayer(mc.player != null ? mc.player.getDirection() : null);
         PacketDistributor.sendToServer(new BuilderActionPayload(
                 BuilderActionPayload.Action.BUILD_STRUCTURE,
                 this.selectedBlueprint.id(),
@@ -868,13 +875,16 @@ public class MultiblockBuilderScreen extends Screen {
 
     private void triggerDismantleCurrent() {
         if (this.selectedBlueprint == null) return;
+        Minecraft mc = Minecraft.getInstance();
         MultiblockProjectionManager proj = MultiblockProjectionManager.getInstance();
         boolean matchingProj = proj.isActive()
                 && proj.getActiveOrigin() != null
                 && proj.getActiveBlueprint() != null
                 && this.selectedBlueprint.id().equals(proj.getActiveBlueprint().id());
         BlockPos targetOrigin = matchingProj ? proj.getActiveOrigin() : this.suggestedOrigin;
-        Rotation rot = matchingProj ? proj.getActiveRotation() : Rotation.NONE;
+        Rotation rot = matchingProj
+                ? proj.getActiveRotation()
+                : this.selectedBlueprint.defaultRotationFacingPlayer(mc.player != null ? mc.player.getDirection() : null);
         boolean toAe = MultiblockDismantleService.isRecycleToAe(findClientHeldBuilder());
         PacketDistributor.sendToServer(new DismantleActionPayload(
                 DismantleActionPayload.Action.SCAN_PROJECTION,

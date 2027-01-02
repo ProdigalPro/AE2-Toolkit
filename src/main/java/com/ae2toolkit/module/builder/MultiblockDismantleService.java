@@ -166,61 +166,47 @@ public final class MultiblockDismantleService {
                 // ignore broken third-party dismantle hook
             }
         }
-        IGrid grid = recycleToAe ? MultiblockBuilderService.resolveEffectiveAeLink(player, tool).grid() : null;
-        MEStorage aeStorage = (grid != null && !grid.isEmpty()) ? grid.getStorageService().getInventory() : null;
-        IActionSource source = IActionSource.ofPlayer(player);
-
-        List<ItemStack> recovered = new ArrayList<>();
-        List<BlockPos> removedPositions = new ArrayList<>();
-        int removedCount = 0;
-        int skippedCount = 0;
-
-        for (BlockPos pos : rawPositions) {
-            if (pos == null || !level.isInWorldBounds(pos) || !level.isLoaded(pos)) {
-                skippedCount++;
-                continue;
-            }
-            if (player.blockPosition().distSqr(pos) > MAX_DISMANTLE_DISTANCE * MAX_DISMANTLE_DISTANCE) {
-                skippedCount++;
-                continue;
-            }
-            BlockState state = level.getBlockState(pos);
-            if (state.isAir()) {
-                continue;
-            }
-            if (state.getDestroySpeed(level, pos) < 0.0F) {
-                skippedCount++;
-                continue; // 保护不可破坏方块（如基岩）
-            }
-
-            // 1. 先提取方块实体内部容器物品（防止拆解样板仓/存储箱/机器时丢失内部物品）
-            BlockEntity be = level.getBlockEntity(pos);
-            if (be != null) {
-                extractBlockEntityContents(level, pos, be, recovered);
-            }
-
-            // 2. 收集该方块自身物品（兼容奥瑞科技核心/普通方块）
-            Item blockItem = state.getBlock().asItem();
-            if (blockItem != Items.AIR) {
-                recovered.add(new ItemStack(blockItem, 1));
-            }
-
-            // 3. 安全移除方块（直接设为空气并跳过重复掉落，避免刷物或实体爆炸卡顿）
-            level.removeBlockEntity(pos);
-            level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
-            removedPositions.add(pos.immutable());
-            removedCount++;
-        }
-
-        if (removedCount == 0) {
+        if (MultiblockBuildAnimator.getInstance().isRegionBusy(level, immutableTargets)) {
             player.displayClientMessage(
-                    Component.translatable("ae2toolkit.dismantle.msg.nothing_removed").withStyle(ChatFormatting.YELLOW),
+                    Component.translatable("ae2toolkit.dismantle.msg.dismantle_in_progress").withStyle(ChatFormatting.YELLOW),
                     true
             );
             return;
         }
 
-        // 4. 将全部回收物品按目标策略存入 AE 网络 或 玩家背包（满时自动回退另一侧，绝不吞物！）
+        // 交由动画调度器按三档兼容探测自顶向下倒放拆解（不兼容模组自动降级为逐层扫描或同步瞬拆）
+        MultiblockBuildAnimator.getInstance().startDismantle(
+                level, player, tool, immutableTargets, recycleToAe
+        );
+    }
+
+    /**
+     * 将拆解回收的全部物品按目标策略存入 AE 网络或玩家背包（满或离线时自动安全回退，绝不吞物），
+     * 并发送完成提示、播放音效与触发开放 API DismantleHook。
+     */
+    public static void finishDismantleDelivery(
+            ServerLevel level,
+            @Nullable ServerPlayer player,
+            ItemStack tool,
+            BlockPos fallbackDropPos,
+            boolean recycleToAe,
+            @Nullable MEStorage aeStorage,
+            IActionSource source,
+            List<ItemStack> recovered,
+            List<BlockPos> removedPositions,
+            boolean playEffects
+    ) {
+        int removedCount = removedPositions.size();
+        if (removedCount == 0) {
+            if (player != null) {
+                player.displayClientMessage(
+                        Component.translatable("ae2toolkit.dismantle.msg.nothing_removed").withStyle(ChatFormatting.YELLOW),
+                        true
+                );
+            }
+            return;
+        }
+
         long toAeCount = 0L;
         long toInvCount = 0L;
         long droppedCount = 0L;
@@ -239,48 +225,65 @@ public final class MultiblockDismantleService {
                 }
             }
             if (!remaining.isEmpty()) {
-                int before = remaining.getCount();
-                if (player.getInventory().add(remaining)) {
-                    toInvCount += before;
-                } else {
-                    int moved = before - remaining.getCount();
-                    toInvCount += Math.max(0, moved);
-                    if (!remaining.isEmpty()) {
-                        droppedCount += remaining.getCount();
-                        player.drop(remaining, false);
+                if (player != null) {
+                    int before = remaining.getCount();
+                    if (player.getInventory().add(remaining)) {
+                        toInvCount += before;
+                    } else {
+                        int moved = before - remaining.getCount();
+                        toInvCount += Math.max(0, moved);
+                        if (!remaining.isEmpty()) {
+                            droppedCount += remaining.getCount();
+                            player.drop(remaining, false);
+                        }
                     }
+                } else {
+                    droppedCount += remaining.getCount();
+                    net.minecraft.world.Containers.dropItemStack(
+                            level,
+                            fallbackDropPos.getX() + 0.5,
+                            fallbackDropPos.getY() + 0.5,
+                            fallbackDropPos.getZ() + 0.5,
+                            remaining
+                    );
                 }
             }
         }
 
-        level.playSound(null, player.blockPosition(), SoundEvents.BEACON_DEACTIVATE, SoundSource.BLOCKS, 0.85F, 1.1F);
-        String destLabel;
-        if (toAeCount > 0 && toInvCount == 0 && droppedCount == 0) {
-            destLabel = "AE 网络 (" + toAeCount + ")";
-        } else if (toAeCount > 0) {
-            destLabel = "AE 网络 (" + toAeCount + ") + 背包 (" + toInvCount + ")";
-        } else if (droppedCount > 0) {
-            destLabel = "背包 (" + toInvCount + ") + 地面 (" + droppedCount + ")";
-        } else {
-            destLabel = "玩家背包 (" + toInvCount + ")";
+        if (playEffects) {
+            BlockPos soundPos = player != null ? player.blockPosition() : fallbackDropPos;
+            level.playSound(null, soundPos, SoundEvents.BEACON_DEACTIVATE, SoundSource.BLOCKS, 0.85F, 1.1F);
         }
-        player.displayClientMessage(
-                Component.translatable("ae2toolkit.dismantle.msg.success", removedCount, destLabel)
-                        .withStyle(ChatFormatting.WHITE),
-                true
-        );
 
-        List<BlockPos> removedReadOnly = List.copyOf(removedPositions);
-        for (com.ae2toolkit.api.Ae2ToolkitApi.DismantleHook hook : com.ae2toolkit.api.Ae2ToolkitApi.getDismantleHooks()) {
-            try {
-                hook.onDismantled(level, player, tool, removedReadOnly, recycleToAe);
-            } catch (Throwable ignored) {
-                // ignore broken third-party dismantle hook
+        if (player != null) {
+            String destLabel;
+            if (toAeCount > 0 && toInvCount == 0 && droppedCount == 0) {
+                destLabel = "AE 网络 (" + toAeCount + ")";
+            } else if (toAeCount > 0) {
+                destLabel = "AE 网络 (" + toAeCount + ") + 背包 (" + toInvCount + ")";
+            } else if (droppedCount > 0) {
+                destLabel = "背包 (" + toInvCount + ") + 地面 (" + droppedCount + ")";
+            } else {
+                destLabel = "玩家背包 (" + toInvCount + ")";
+            }
+            player.displayClientMessage(
+                    Component.translatable("ae2toolkit.dismantle.msg.success", removedCount, destLabel)
+                            .withStyle(ChatFormatting.WHITE),
+                    true
+            );
+
+            List<BlockPos> removedReadOnly = List.copyOf(removedPositions);
+            for (com.ae2toolkit.api.Ae2ToolkitApi.DismantleHook hook : com.ae2toolkit.api.Ae2ToolkitApi.getDismantleHooks()) {
+                try {
+                    hook.onDismantled(level, player, tool, removedReadOnly, recycleToAe);
+                } catch (Throwable ignored) {
+                    // ignore broken third-party dismantle hook
+                }
             }
         }
     }
 
-    private static void extractBlockEntityContents(
+    public static void extractBlockEntityContents(
             ServerLevel level,
             BlockPos pos,
             BlockEntity be,

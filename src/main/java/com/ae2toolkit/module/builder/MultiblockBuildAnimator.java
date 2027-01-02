@@ -1,13 +1,16 @@
 package com.ae2toolkit.module.builder;
 
+import appeng.api.networking.IGrid;
 import appeng.api.networking.security.IActionSource;
 import appeng.api.storage.MEStorage;
 import com.ae2toolkit.Ae2Toolkit;
 import com.ae2toolkit.network.BuildAnimationPayload;
 import com.ae2toolkit.network.BuilderActionPayload;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +20,7 @@ import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -26,11 +30,14 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
@@ -50,7 +57,11 @@ public final class MultiblockBuildAnimator {
     public static final int DEFAULT_FORM_DELAY_TICKS = 4;
     private static final int EXACT_PLACE_FLAGS = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
     private static final int MAX_PARTICLES_PER_LAYER = 16;
-    private static final double LAYER_TRIGGER_OFFSET = 0.45;
+    private static final double LAYER_SCAN_TRIGGER_OFFSET = 0.45;
+    private static final double SUB_BLOCK_RISE_TRIGGER_OFFSET = 0.95;
+    private static final double DISMANTLE_SUB_BLOCK_TRIGGER_OFFSET = 0.98;
+    private static final double DISMANTLE_LAYER_SCAN_TRIGGER_OFFSET = 0.55;
+    private static final double MAX_DISMANTLE_DISTANCE = 128.0;
 
     private static final MultiblockBuildAnimator INSTANCE = new MultiblockBuildAnimator();
 
@@ -73,6 +84,9 @@ public final class MultiblockBuildAnimator {
         final int sizeZ;
         final List<LayerSlice> layers;
         final int totalSteps;
+        final BuildAnimationMode animMode;
+        final List<BlockState> subBlockPalette;
+        final List<BuildAnimationPayload.PackedCell> subBlockCells;
         final List<BlockPos> allWorldPositions;
         final Map<BlockPos, BlockState> originalStatesForRollback;
         final Set<BlockPos> occupiedPositions;
@@ -107,6 +121,9 @@ public final class MultiblockBuildAnimator {
                 int sizeZ,
                 List<LayerSlice> layers,
                 int totalSteps,
+                BuildAnimationMode animMode,
+                List<BlockState> subBlockPalette,
+                List<BuildAnimationPayload.PackedCell> subBlockCells,
                 List<BlockPos> allWorldPositions,
                 Map<BlockPos, BlockState> originalStatesForRollback,
                 boolean creative,
@@ -128,6 +145,9 @@ public final class MultiblockBuildAnimator {
             this.sizeZ = Math.max(1, sizeZ);
             this.layers = layers;
             this.totalSteps = totalSteps;
+            this.animMode = animMode;
+            this.subBlockPalette = subBlockPalette;
+            this.subBlockCells = subBlockCells;
             this.allWorldPositions = allWorldPositions;
             this.originalStatesForRollback = originalStatesForRollback;
             this.occupiedPositions = new HashSet<>(allWorldPositions.size());
@@ -140,12 +160,79 @@ public final class MultiblockBuildAnimator {
             this.extractedFromAe = extractedFromAe;
             this.extractedFromInv = extractedFromInv;
             this.chalkCheck = chalkCheck;
-            this.buildTicks = computeDurationTicksForLayers(Math.max(this.sizeY, layers.size()));
+            this.buildTicks = computeDurationTicksForLayers(Math.max(this.sizeY, layers.size()), animMode);
             this.formDelayTicks = DEFAULT_FORM_DELAY_TICKS;
         }
     }
 
+    private static final class DismantleJob {
+        final ServerLevel level;
+        final UUID playerId;
+        final ItemStack toolSnapshot;
+        final BlockPos minPos;
+        final int sizeX;
+        final int sizeY;
+        final int sizeZ;
+        final String modId;
+        final List<LayerSlice> layersDesc;
+        final int totalSteps;
+        final BuildAnimationMode animMode;
+        final List<BlockState> subBlockPalette;
+        final List<BuildAnimationPayload.PackedCell> subBlockCells;
+        final Set<BlockPos> occupiedPositions;
+        final boolean recycleToAe;
+        final @Nullable MEStorage aeStorage;
+        final IActionSource actionSource;
+
+        final int dismantleTicks;
+        final List<ItemStack> recovered = new ArrayList<>();
+        final List<BlockPos> removedPositions = new ArrayList<>();
+
+        int nextLayerIdx = 0;
+        int elapsedTicks = 0;
+
+        DismantleJob(
+                ServerLevel level,
+                ServerPlayer player,
+                ItemStack toolSnapshot,
+                BlockPos minPos,
+                int sizeX,
+                int sizeY,
+                int sizeZ,
+                String modId,
+                List<LayerSlice> layersDesc,
+                int totalSteps,
+                BuildAnimationMode animMode,
+                List<BlockState> subBlockPalette,
+                List<BuildAnimationPayload.PackedCell> subBlockCells,
+                Set<BlockPos> occupiedPositions,
+                boolean recycleToAe,
+                @Nullable MEStorage aeStorage,
+                IActionSource actionSource
+        ) {
+            this.level = level;
+            this.playerId = player.getUUID();
+            this.toolSnapshot = toolSnapshot.copy();
+            this.minPos = minPos.immutable();
+            this.sizeX = Math.max(1, sizeX);
+            this.sizeY = Math.max(1, sizeY);
+            this.sizeZ = Math.max(1, sizeZ);
+            this.modId = modId;
+            this.layersDesc = layersDesc;
+            this.totalSteps = totalSteps;
+            this.animMode = animMode;
+            this.subBlockPalette = subBlockPalette;
+            this.subBlockCells = subBlockCells;
+            this.occupiedPositions = occupiedPositions;
+            this.recycleToAe = recycleToAe;
+            this.aeStorage = aeStorage;
+            this.actionSource = actionSource;
+            this.dismantleTicks = computeDurationTicksForLayers(Math.max(this.sizeY, layersDesc.size()), animMode);
+        }
+    }
+
     private final List<BuildJob> activeJobs = new ArrayList<>();
+    private final List<DismantleJob> activeDismantleJobs = new ArrayList<>();
 
     private MultiblockBuildAnimator() {
     }
@@ -155,7 +242,7 @@ public final class MultiblockBuildAnimator {
     }
 
     public int getActiveJobCount() {
-        return this.activeJobs.size();
+        return this.activeJobs.size() + this.activeDismantleJobs.size();
     }
 
     /**
@@ -163,6 +250,23 @@ public final class MultiblockBuildAnimator {
      * 3 层约 1.2s，4 层约 1.4s，5 层约 1.6s，18 层大型结构约 3.6s，封顶 4.0s。
      */
     public static int computeDurationTicksForLayers(int layerCount) {
+        return computeDurationTicksForLayers(layerCount, BuildAnimationMode.LAYER_SCAN);
+    }
+
+    /**
+     * 按结构层高与动画模式计算上升总时长（tick）：
+     * 精细子方块生长模式每层预留约 7~9 tick，使单层内部从底到顶的逐像素浮现过程丝滑清晰可见。
+     */
+    public static int computeDurationTicksForLayers(int layerCount, BuildAnimationMode mode) {
+        if (mode == BuildAnimationMode.INSTANT_NO_ANIM) {
+            return 1;
+        }
+        if (mode == BuildAnimationMode.SUB_BLOCK_RISE) {
+            if (layerCount <= 1) {
+                return 16;
+            }
+            return Math.max(22, Math.min(90, (int) Math.round(6.0 + Math.pow(layerCount, 0.82) * 8.5)));
+        }
         if (layerCount <= 1) {
             return 16;
         }
@@ -189,17 +293,36 @@ public final class MultiblockBuildAnimator {
     }
 
     /**
-     * 服务端逐层具现与客户端 60+ FPS 扫描面共享的精确水平扫描高度函数。
+     * 服务端逐层具现与客户端 60+ FPS 扫描面共享的精确水平扫描高度函数（自底向上）。
      */
     public static double computeScanY(int minY, int sizeY, double elapsedTicks, int buildTicks) {
+        return computeScanY(minY, sizeY, elapsedTicks, buildTicks, false);
+    }
+
+    /**
+     * 服务端逐层具现/拆解与客户端 60+ FPS 扫描面共享的精确水平扫描高度函数：
+     * {@code reverse = false} 时由 {@code minY} 升至 {@code minY + sizeY}；
+     * {@code reverse = true} 时（自顶向下拆除）由 {@code minY + sizeY} 降至 {@code minY}。
+     */
+    public static double computeScanY(int minY, int sizeY, double elapsedTicks, int buildTicks, boolean reverse) {
         int clampedSizeY = Math.max(1, sizeY);
-        if (buildTicks <= 0 || elapsedTicks >= buildTicks) {
-            return minY + clampedSizeY;
+        if (!reverse) {
+            if (buildTicks <= 0 || elapsedTicks >= buildTicks) {
+                return minY + clampedSizeY;
+            }
+            if (elapsedTicks <= 0.0) {
+                return minY;
+            }
+            return minY + computeEasedProgress(elapsedTicks / (double) buildTicks) * clampedSizeY;
+        } else {
+            if (buildTicks <= 0 || elapsedTicks >= buildTicks) {
+                return minY;
+            }
+            if (elapsedTicks <= 0.0) {
+                return minY + clampedSizeY;
+            }
+            return (minY + clampedSizeY) - computeEasedProgress(elapsedTicks / (double) buildTicks) * clampedSizeY;
         }
-        if (elapsedTicks <= 0.0) {
-            return minY;
-        }
-        return minY + computeEasedProgress(elapsedTicks / (double) buildTicks) * clampedSizeY;
     }
 
     /**
@@ -241,6 +364,28 @@ public final class MultiblockBuildAnimator {
         return List.copyOf(slices);
     }
 
+    /**
+     * 按世界 Y 坐标自顶向下将所有待拆除方块编组为完整水平层（与建造动画严格相反）；
+     * 同层内先拆附着异形块再拆实体支撑块，确保无附着提前掉落。
+     */
+    public static List<LayerSlice> groupStepsByLayerDescending(List<PlacementStep> steps) {
+        TreeMap<Integer, List<PlacementStep>> byY = new TreeMap<>(Collections.reverseOrder());
+        for (PlacementStep step : steps) {
+            byY.computeIfAbsent(step.worldPos().getY(), k -> new ArrayList<>()).add(step);
+        }
+        Comparator<PlacementStep> withinLayer = Comparator
+                .comparingInt((PlacementStep s) -> isAttachableSubTier(s.targetState()) ? 0 : 1)
+                .thenComparingInt(s -> s.worldPos().getZ())
+                .thenComparingInt(s -> s.worldPos().getX());
+        List<LayerSlice> slices = new ArrayList<>(byY.size());
+        for (Map.Entry<Integer, List<PlacementStep>> e : byY.entrySet()) {
+            List<PlacementStep> layerSteps = e.getValue();
+            layerSteps.sort(withinLayer);
+            slices.add(new LayerSlice(e.getKey(), List.copyOf(layerSteps)));
+        }
+        return List.copyOf(slices);
+    }
+
     private static int layerSubOrder(@Nullable BlockState state) {
         if (state == null) {
             return 0;
@@ -270,14 +415,24 @@ public final class MultiblockBuildAnimator {
     }
 
     /**
-     * 检查目标区域是否已有正在播放建造动画的重叠任务，防止玩家连点导致双任务碰撞。
+     * 检查目标区域是否已有正在播放建造或拆解动画的重叠任务，防止玩家连点导致双任务碰撞或刷物。
      */
     public boolean isRegionBusy(ServerLevel level, List<BlockPos> targetPositions) {
-        if (this.activeJobs.isEmpty() || targetPositions.isEmpty()) {
+        if ((this.activeJobs.isEmpty() && this.activeDismantleJobs.isEmpty()) || targetPositions.isEmpty()) {
             return false;
         }
         ResourceLocation dim = level.dimension().location();
         for (BuildJob job : this.activeJobs) {
+            if (!job.level.dimension().location().equals(dim)) {
+                continue;
+            }
+            for (BlockPos p : targetPositions) {
+                if (job.occupiedPositions.contains(p)) {
+                    return true;
+                }
+            }
+        }
+        for (DismantleJob job : this.activeDismantleJobs) {
             if (!job.level.dimension().location().equals(dim)) {
                 continue;
             }
@@ -335,15 +490,59 @@ public final class MultiblockBuildAnimator {
         }
 
         List<LayerSlice> layers = groupStepsByLayer(steps);
+        BuildAnimationMode animMode = BuildAnimationCompat.selectServerMode(bp, steps);
+
+        List<BlockState> subPalette = List.of();
+        List<BuildAnimationPayload.PackedCell> subCells = List.of();
+        if (animMode == BuildAnimationMode.SUB_BLOCK_RISE) {
+            List<BlockState> pal = new ArrayList<>();
+            Map<BlockState, Integer> palIdxMap = new IdentityHashMap<>();
+            List<BuildAnimationPayload.PackedCell> cells = new ArrayList<>(steps.size());
+            for (PlacementStep step : steps) {
+                BlockState st = step.targetState();
+                if (st == null) continue;
+                int pidx = palIdxMap.computeIfAbsent(st, k -> {
+                    int idx = pal.size();
+                    pal.add(k);
+                    return idx;
+                });
+                if (pidx >= BuildAnimationPayload.MAX_PALETTE_SIZE || cells.size() >= BuildAnimationPayload.MAX_CELL_COUNT) {
+                    // 超出紧凑编码上限时自动安全回退至逐层扫描动画
+                    animMode = BuildAnimationMode.LAYER_SCAN;
+                    pal.clear();
+                    cells.clear();
+                    break;
+                }
+                BlockPos wp = step.worldPos();
+                cells.add(new BuildAnimationPayload.PackedCell(
+                        wp.getX() - minPos.getX(),
+                        wp.getY() - minPos.getY(),
+                        wp.getZ() - minPos.getZ(),
+                        pidx
+                ));
+            }
+            if (animMode == BuildAnimationMode.SUB_BLOCK_RISE) {
+                subPalette = List.copyOf(pal);
+                subCells = List.copyOf(cells);
+            }
+        }
 
         BuildJob job = new BuildJob(
                 level, player, tool, payload, bp, origin, minPos, sizeX, sizeY, sizeZ,
-                layers, steps.size(), allWorldPositions, originalStatesForRollback,
+                layers, steps.size(), animMode, subPalette, subCells,
+                allWorldPositions, originalStatesForRollback,
                 creative, aeStorage, source, extractedFromAe, extractedFromInv, chalkCheck
         );
+
+        // 兼容性判定要求无动画（如双格高方块/液体/仪式或运行期已熔断）-> 直接单 tick 同步原子放置
+        if (animMode == BuildAnimationMode.INSTANT_NO_ANIM) {
+            executeInstantBuild(job);
+            return;
+        }
+
         this.activeJobs.add(job);
 
-        // 下发客户端 60+ FPS 全息激光扫描框与平滑扫描面动画
+        // 下发客户端 60+ FPS 全息激光扫描框与（若兼容）精细子方块自底向上生长动画
         sendAnimationPacket(job, false);
         level.playSound(null, origin, SoundEvents.BEACON_POWER_SELECT, SoundSource.BLOCKS, 0.55F, 1.35F);
         player.displayClientMessage(Component.translatable(
@@ -352,53 +551,351 @@ public final class MultiblockBuildAnimator {
     }
 
     /**
-     * 每服务端 tick 推进所有进行中的平滑建造动画。
+     * 无动画兜底路径：单 tick 原子放置全部方块并立即成型（遇到不兼容动画的模组时启用）。
      */
-    public void onServerTickPost() {
-        if (this.activeJobs.isEmpty()) {
+    private void executeInstantBuild(BuildJob job) {
+        try {
+            while (job.nextLayerIdx < job.layers.size()) {
+                LayerSlice slice = job.layers.get(job.nextLayerIdx++);
+                for (PlacementStep step : slice.steps()) {
+                    placeStep(job, step);
+                }
+            }
+            finalizeJob(job, true);
+        } catch (Throwable t) {
+            Ae2Toolkit.LOGGER.warn("[ae2toolkit] Instant multiblock build failed for {}: {}",
+                    job.blueprint.id(), t.toString());
+            rollbackJob(job);
+        }
+    }
+
+    /**
+     * 启动一次自顶向下的平滑倒放拆除任务（与建造动画完全相反，同样受三档兼容探测与异常熔断保护）。
+     */
+    public void startDismantle(
+            ServerLevel level,
+            ServerPlayer player,
+            ItemStack tool,
+            List<BlockPos> rawPositions,
+            boolean recycleToAe
+    ) {
+        List<PlacementStep> validSteps = new ArrayList<>(rawPositions.size());
+        Set<BlockPos> occupied = new HashSet<>(rawPositions.size());
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        String detectedModId = "";
+
+        for (BlockPos rawPos : rawPositions) {
+            if (rawPos == null || !level.isInWorldBounds(rawPos) || !level.isLoaded(rawPos)) {
+                continue;
+            }
+            if (player.blockPosition().distSqr(rawPos) > MAX_DISMANTLE_DISTANCE * MAX_DISMANTLE_DISTANCE) {
+                continue;
+            }
+            BlockPos pos = rawPos.immutable();
+            if (!occupied.add(pos)) {
+                continue;
+            }
+            BlockState state = level.getBlockState(pos);
+            if (state.isAir() || state.getDestroySpeed(level, pos) < 0.0F) {
+                continue;
+            }
+            validSteps.add(new PlacementStep(pos, state, false));
+            if (pos.getX() < minX) minX = pos.getX();
+            if (pos.getY() < minY) minY = pos.getY();
+            if (pos.getZ() < minZ) minZ = pos.getZ();
+            if (pos.getX() > maxX) maxX = pos.getX();
+            if (pos.getY() > maxY) maxY = pos.getY();
+            if (pos.getZ() > maxZ) maxZ = pos.getZ();
+
+            ResourceLocation bid = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+            if (bid != null) {
+                if (detectedModId.isEmpty() || "minecraft".equals(detectedModId)) {
+                    detectedModId = bid.getNamespace();
+                }
+            }
+        }
+
+        if (validSteps.isEmpty()) {
+            player.displayClientMessage(
+                    Component.translatable("ae2toolkit.dismantle.msg.nothing_removed").withStyle(ChatFormatting.YELLOW),
+                    true
+            );
             return;
         }
-        Iterator<BuildJob> it = this.activeJobs.iterator();
-        while (it.hasNext()) {
-            BuildJob job = it.next();
-            try {
-                boolean finished = stepJob(job);
-                if (finished) {
+
+        BlockPos minPos = new BlockPos(minX, minY, minZ);
+        int sizeX = Math.max(1, maxX - minX + 1);
+        int sizeY = Math.max(1, maxY - minY + 1);
+        int sizeZ = Math.max(1, maxZ - minZ + 1);
+
+        IGrid grid = recycleToAe ? MultiblockBuilderService.resolveEffectiveAeLink(player, tool).grid() : null;
+        MEStorage aeStorage = (grid != null && !grid.isEmpty()) ? grid.getStorageService().getInventory() : null;
+        IActionSource source = IActionSource.ofPlayer(player);
+
+        List<LayerSlice> layersDesc = groupStepsByLayerDescending(validSteps);
+        BuildAnimationMode animMode = BuildAnimationCompat.selectServerModeForDismantle(detectedModId, validSteps);
+
+        List<BlockState> subPalette = List.of();
+        List<BuildAnimationPayload.PackedCell> subCells = List.of();
+        if (animMode == BuildAnimationMode.SUB_BLOCK_RISE) {
+            List<BlockState> pal = new ArrayList<>();
+            Map<BlockState, Integer> palIdxMap = new IdentityHashMap<>();
+            List<BuildAnimationPayload.PackedCell> cells = new ArrayList<>(validSteps.size());
+            for (PlacementStep step : validSteps) {
+                BlockState st = step.targetState();
+                if (st == null) continue;
+                int pidx = palIdxMap.computeIfAbsent(st, k -> {
+                    int idx = pal.size();
+                    pal.add(k);
+                    return idx;
+                });
+                if (pidx >= BuildAnimationPayload.MAX_PALETTE_SIZE || cells.size() >= BuildAnimationPayload.MAX_CELL_COUNT) {
+                    animMode = BuildAnimationMode.LAYER_SCAN;
+                    pal.clear();
+                    cells.clear();
+                    break;
+                }
+                BlockPos wp = step.worldPos();
+                cells.add(new BuildAnimationPayload.PackedCell(
+                        wp.getX() - minPos.getX(),
+                        wp.getY() - minPos.getY(),
+                        wp.getZ() - minPos.getZ(),
+                        pidx
+                ));
+            }
+            if (animMode == BuildAnimationMode.SUB_BLOCK_RISE) {
+                subPalette = List.copyOf(pal);
+                subCells = List.copyOf(cells);
+            }
+        }
+
+        DismantleJob job = new DismantleJob(
+                level, player, tool, minPos, sizeX, sizeY, sizeZ, detectedModId,
+                layersDesc, validSteps.size(), animMode, subPalette, subCells,
+                occupied, recycleToAe, aeStorage, source
+        );
+
+        if (animMode == BuildAnimationMode.INSTANT_NO_ANIM) {
+            executeInstantDismantle(job);
+            return;
+        }
+
+        this.activeDismantleJobs.add(job);
+        sendDismantleAnimationPacket(job, false);
+        level.playSound(null, minPos, SoundEvents.BEACON_POWER_SELECT, SoundSource.BLOCKS, 0.55F, 0.85F);
+        player.displayClientMessage(Component.translatable(
+                "ae2toolkit.dismantle.msg.dismantling_started", validSteps.size()
+        ).withStyle(ChatFormatting.GOLD), true);
+    }
+
+    private void executeInstantDismantle(DismantleJob job) {
+        try {
+            while (job.nextLayerIdx < job.layersDesc.size()) {
+                LayerSlice slice = job.layersDesc.get(job.nextLayerIdx++);
+                for (PlacementStep step : slice.steps()) {
+                    removeDismantleStep(job, step.worldPos());
+                }
+            }
+            finalizeDismantleJob(job, true);
+        } catch (Throwable t) {
+            Ae2Toolkit.LOGGER.warn("[ae2toolkit] Instant multiblock dismantle failed (mod={}): {}",
+                    job.modId, t.toString());
+            // 即使中途异常，仍将已拆出的全部物品安全交还玩家/AE，绝不吞物
+            finalizeDismantleJob(job, false);
+        }
+    }
+
+    /**
+     * 每服务端 tick 推进所有进行中的平滑建造与自顶向下拆解动画。
+     */
+    public void onServerTickPost() {
+        if (!this.activeJobs.isEmpty()) {
+            Iterator<BuildJob> it = this.activeJobs.iterator();
+            while (it.hasNext()) {
+                BuildJob job = it.next();
+                try {
+                    boolean finished = stepJob(job);
+                    if (finished) {
+                        it.remove();
+                    }
+                } catch (Throwable t) {
+                    Ae2Toolkit.LOGGER.warn("[ae2toolkit] Animated multiblock build ({}) failed for {}: {}",
+                            job.animMode, job.blueprint.id(), t.toString());
+                    if (!isTransientPlacementAbort(t)) {
+                        BuildAnimationCompat.recordServerFailure(job.blueprint.id(), job.blueprint.modId(), job.animMode);
+                    }
+                    rollbackJob(job);
                     it.remove();
                 }
-            } catch (Throwable t) {
-                Ae2Toolkit.LOGGER.warn("[ae2toolkit] Animated multiblock build failed for {}: {}",
-                        job.blueprint.id(), t.toString());
-                rollbackJob(job);
-                it.remove();
+            }
+        }
+
+        if (!this.activeDismantleJobs.isEmpty()) {
+            Iterator<DismantleJob> dit = this.activeDismantleJobs.iterator();
+            while (dit.hasNext()) {
+                DismantleJob job = dit.next();
+                try {
+                    boolean finished = stepDismantleJob(job);
+                    if (finished) {
+                        dit.remove();
+                    }
+                } catch (Throwable t) {
+                    Ae2Toolkit.LOGGER.warn("[ae2toolkit] Animated multiblock dismantle ({}) failed for mod={}: {}",
+                            job.animMode, job.modId, t.toString());
+                    BuildAnimationCompat.recordServerFailure(null, job.modId, job.animMode);
+                    sendDismantleAnimationPacket(job, true);
+                    finalizeDismantleJob(job, false);
+                    dit.remove();
+                }
             }
         }
     }
 
     /**
-     * 服务端停止或世界保存退出前同步冲刷所有未完成建造任务，确保绝不留下半成品或吞掉玩家材料。
+     * 服务端停止或世界保存退出前同步冲刷所有未完成建造与拆解任务，确保绝不留下半成品或吞掉玩家材料。
      */
     public void flushAndClearOnServerStop() {
-        if (this.activeJobs.isEmpty()) {
-            return;
-        }
-        List<BuildJob> snapshot = new ArrayList<>(this.activeJobs);
-        this.activeJobs.clear();
-        for (BuildJob job : snapshot) {
-            try {
-                while (job.nextLayerIdx < job.layers.size()) {
-                    LayerSlice slice = job.layers.get(job.nextLayerIdx++);
-                    for (PlacementStep step : slice.steps()) {
-                        placeStep(job, step);
+        if (!this.activeJobs.isEmpty()) {
+            List<BuildJob> snapshot = new ArrayList<>(this.activeJobs);
+            this.activeJobs.clear();
+            for (BuildJob job : snapshot) {
+                try {
+                    while (job.nextLayerIdx < job.layers.size()) {
+                        LayerSlice slice = job.layers.get(job.nextLayerIdx++);
+                        for (PlacementStep step : slice.steps()) {
+                            placeStep(job, step);
+                        }
                     }
+                    finalizeJob(job, false);
+                } catch (Throwable t) {
+                    Ae2Toolkit.LOGGER.warn("[ae2toolkit] Failed to flush build job {} on server stop: {}",
+                            job.blueprint.id(), t.toString());
+                    rollbackJob(job);
                 }
-                finalizeJob(job, false);
-            } catch (Throwable t) {
-                Ae2Toolkit.LOGGER.warn("[ae2toolkit] Failed to flush build job {} on server stop: {}",
-                        job.blueprint.id(), t.toString());
-                rollbackJob(job);
             }
         }
+
+        if (!this.activeDismantleJobs.isEmpty()) {
+            List<DismantleJob> dSnapshot = new ArrayList<>(this.activeDismantleJobs);
+            this.activeDismantleJobs.clear();
+            for (DismantleJob job : dSnapshot) {
+                try {
+                    while (job.nextLayerIdx < job.layersDesc.size()) {
+                        LayerSlice slice = job.layersDesc.get(job.nextLayerIdx++);
+                        for (PlacementStep step : slice.steps()) {
+                            removeDismantleStep(job, step.worldPos());
+                        }
+                    }
+                } catch (Throwable t) {
+                    Ae2Toolkit.LOGGER.warn("[ae2toolkit] Failed to flush dismantle job (mod={}) on server stop: {}",
+                            job.modId, t.toString());
+                } finally {
+                    finalizeDismantleJob(job, false);
+                }
+            }
+        }
+    }
+
+    private boolean stepDismantleJob(DismantleJob job) {
+        job.elapsedTicks++;
+        double scanY = computeScanY(job.minPos.getY(), job.sizeY, job.elapsedTicks, job.dismantleTicks, true);
+        double triggerOffset = (job.animMode == BuildAnimationMode.SUB_BLOCK_RISE)
+                ? DISMANTLE_SUB_BLOCK_TRIGGER_OFFSET
+                : DISMANTLE_LAYER_SCAN_TRIGGER_OFFSET;
+
+        int layersRemovedThisTick = 0;
+        int lastRemovedY = job.minPos.getY();
+
+        while (job.nextLayerIdx < job.layersDesc.size()) {
+            LayerSlice slice = job.layersDesc.get(job.nextLayerIdx);
+            if (slice.y() + triggerOffset < scanY && job.elapsedTicks < job.dismantleTicks) {
+                break;
+            }
+            for (PlacementStep step : slice.steps()) {
+                removeDismantleStep(job, step.worldPos());
+            }
+            job.nextLayerIdx++;
+            layersRemovedThisTick++;
+            lastRemovedY = slice.y();
+            spawnLayerPerimeterParticles(job.level, job.minPos, job.sizeX, job.sizeZ, slice.y());
+        }
+
+        if (layersRemovedThisTick > 0) {
+            double cx = job.minPos.getX() + job.sizeX * 0.5;
+            double cz = job.minPos.getZ() + job.sizeZ * 0.5;
+            float layerRatio = (float) job.nextLayerIdx / (float) Math.max(1, job.layersDesc.size());
+            // 倒放音高：由高音平滑降至低音，与建造时的升调形成镜像呼应
+            float pitch = 1.55F - 0.70F * layerRatio;
+            job.level.playSound(null, cx, lastRemovedY + 0.5, cz,
+                    SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.BLOCKS, 0.36F, pitch);
+
+            if (job.nextLayerIdx < job.layersDesc.size()) {
+                ServerPlayer player = findOnlinePlayer(job.level, job.playerId);
+                if (player != null) {
+                    int done = job.removedPositions.size();
+                    int pct = Math.min(99, (int) Math.round((done * 100.0) / Math.max(1, job.totalSteps)));
+                    player.displayClientMessage(Component.translatable(
+                            "ae2toolkit.dismantle.msg.dismantling_progress",
+                            pct, done, job.totalSteps
+                    ).withStyle(ChatFormatting.GOLD), true);
+                }
+            }
+        }
+
+        if (job.nextLayerIdx >= job.layersDesc.size() && job.elapsedTicks >= job.dismantleTicks) {
+            finalizeDismantleJob(job, true);
+            return true;
+        }
+        return false;
+    }
+
+    private static void removeDismantleStep(DismantleJob job, BlockPos pos) {
+        if (!job.level.isInWorldBounds(pos) || !job.level.isLoaded(pos)) {
+            return;
+        }
+        BlockState state = job.level.getBlockState(pos);
+        if (state.isAir() || state.getDestroySpeed(job.level, pos) < 0.0F) {
+            return;
+        }
+        BlockEntity be = job.level.getBlockEntity(pos);
+        if (be != null) {
+            MultiblockDismantleService.extractBlockEntityContents(job.level, pos, be, job.recovered);
+        }
+        Item blockItem = state.getBlock().asItem();
+        if (blockItem != Items.AIR) {
+            job.recovered.add(new ItemStack(blockItem, 1));
+        }
+        job.level.removeBlockEntity(pos);
+        job.level.setBlock(pos, Blocks.AIR.defaultBlockState(), EXACT_PLACE_FLAGS);
+        job.removedPositions.add(pos.immutable());
+    }
+
+    private static void finalizeDismantleJob(DismantleJob job, boolean playEffects) {
+        // 统一广播周边邻居更新（避免拆解中间态引发周边流体/附着块连锁误拆）
+        int notified = 0;
+        for (BlockPos pos : job.removedPositions) {
+            if (!job.level.isLoaded(pos)) continue;
+            if (notified < 128) {
+                job.level.updateNeighborsAt(pos, Blocks.AIR);
+                notified++;
+            }
+        }
+
+        ServerPlayer onlinePlayer = findOnlinePlayer(job.level, job.playerId);
+        ItemStack activeTool = resolveActiveTool(onlinePlayer, job.toolSnapshot);
+        MultiblockDismantleService.finishDismantleDelivery(
+                job.level,
+                onlinePlayer,
+                activeTool,
+                job.minPos,
+                job.recycleToAe,
+                job.aeStorage,
+                job.actionSource,
+                job.recovered,
+                job.removedPositions,
+                playEffects
+        );
     }
 
     private boolean stepJob(BuildJob job) {
@@ -408,9 +905,13 @@ public final class MultiblockBuildAnimator {
             int layersMaterializedThisTick = 0;
             int lastMaterializedY = job.minPos.getY();
 
+            double triggerOffset = (job.animMode == BuildAnimationMode.SUB_BLOCK_RISE)
+                    ? SUB_BLOCK_RISE_TRIGGER_OFFSET
+                    : LAYER_SCAN_TRIGGER_OFFSET;
+
             while (job.nextLayerIdx < job.layers.size()) {
                 LayerSlice slice = job.layers.get(job.nextLayerIdx);
-                if (slice.y() + LAYER_TRIGGER_OFFSET > scanY && job.elapsedTicks < job.buildTicks) {
+                if (slice.y() + triggerOffset > scanY && job.elapsedTicks < job.buildTicks) {
                     break;
                 }
                 // 整层水平平面在同一 tick 一次性具现，紧随上升激光扫描面推进
@@ -463,14 +964,18 @@ public final class MultiblockBuildAnimator {
     }
 
     /**
-     * 在刚具现完成的水平层外框周界播撒一圈均匀粒子，强化「随平面逐层成型」的视觉反馈。
+     * 在刚具现/拆解完成的水平层外框周界播撒一圈均匀粒子，强化「随平面逐层推进」的视觉反馈。
      */
     private static void spawnLayerPerimeterParticles(BuildJob job, int y) {
+        spawnLayerPerimeterParticles(job.level, job.minPos, job.sizeX, job.sizeZ, y);
+    }
+
+    private static void spawnLayerPerimeterParticles(ServerLevel level, BlockPos minPos, int sizeX, int sizeZ, int y) {
         double py = y + 0.5;
-        double x0 = job.minPos.getX();
-        double z0 = job.minPos.getZ();
-        double sx = job.sizeX;
-        double sz = job.sizeZ;
+        double x0 = minPos.getX();
+        double z0 = minPos.getZ();
+        double sx = sizeX;
+        double sz = sizeZ;
         double perimeter = 2.0 * (sx + sz);
         int count = Math.max(4, Math.min(MAX_PARTICLES_PER_LAYER, (int) Math.round(perimeter)));
 
@@ -491,7 +996,7 @@ public final class MultiblockBuildAnimator {
                 px = x0;
                 pz = z0 + sz - (dist - 2.0 * sx - sz);
             }
-            job.level.sendParticles(
+            level.sendParticles(
                     ParticleTypes.END_ROD,
                     px, py, pz,
                     1, 0.06, 0.04, 0.06, 0.008
@@ -612,17 +1117,74 @@ public final class MultiblockBuildAnimator {
         }
     }
 
+    private static boolean isTransientPlacementAbort(Throwable t) {
+        if (!(t instanceof IllegalStateException) || t.getMessage() == null) {
+            return false;
+        }
+        String msg = t.getMessage();
+        return msg.startsWith("Chunk unloaded") || msg.startsWith("Position blocked");
+    }
+
     private static void sendAnimationPacket(BuildJob job, boolean cancelled) {
-        BuildAnimationPayload pkt = new BuildAnimationPayload(
-                job.level.dimension().location(),
-                job.minPos,
-                job.sizeX,
-                job.sizeY,
-                job.sizeZ,
-                job.buildTicks,
-                job.formDelayTicks,
-                cancelled
-        );
+        BuildAnimationPayload pkt = cancelled
+                ? new BuildAnimationPayload(
+                        job.level.dimension().location(),
+                        job.minPos,
+                        job.sizeX,
+                        job.sizeY,
+                        job.sizeZ,
+                        job.buildTicks,
+                        job.formDelayTicks,
+                        true
+                )
+                : new BuildAnimationPayload(
+                        job.level.dimension().location(),
+                        job.minPos,
+                        job.sizeX,
+                        job.sizeY,
+                        job.sizeZ,
+                        job.buildTicks,
+                        job.formDelayTicks,
+                        false,
+                        false,
+                        job.animMode.id(),
+                        job.blueprint.modId(),
+                        job.subBlockPalette,
+                        job.subBlockCells
+                );
+        double cx = job.minPos.getX() + job.sizeX * 0.5;
+        double cy = job.minPos.getY() + job.sizeY * 0.5;
+        double cz = job.minPos.getZ() + job.sizeZ * 0.5;
+        PacketDistributor.sendToPlayersNear(job.level, null, cx, cy, cz, 96.0, pkt);
+    }
+
+    private static void sendDismantleAnimationPacket(DismantleJob job, boolean cancelled) {
+        BuildAnimationPayload pkt = cancelled
+                ? new BuildAnimationPayload(
+                        job.level.dimension().location(),
+                        job.minPos,
+                        job.sizeX,
+                        job.sizeY,
+                        job.sizeZ,
+                        job.dismantleTicks,
+                        0,
+                        true
+                )
+                : new BuildAnimationPayload(
+                        job.level.dimension().location(),
+                        job.minPos,
+                        job.sizeX,
+                        job.sizeY,
+                        job.sizeZ,
+                        job.dismantleTicks,
+                        0,
+                        false,
+                        true,
+                        job.animMode.id(),
+                        job.modId,
+                        job.subBlockPalette,
+                        job.subBlockCells
+                );
         double cx = job.minPos.getX() + job.sizeX * 0.5;
         double cy = job.minPos.getY() + job.sizeY * 0.5;
         double cz = job.minPos.getZ() + job.sizeZ * 0.5;
@@ -631,8 +1193,13 @@ public final class MultiblockBuildAnimator {
 
     @Nullable
     private static ServerPlayer findOnlinePlayer(BuildJob job) {
-        MinecraftServer server = job.level.getServer();
-        return server != null ? server.getPlayerList().getPlayer(job.playerId) : null;
+        return findOnlinePlayer(job.level, job.playerId);
+    }
+
+    @Nullable
+    private static ServerPlayer findOnlinePlayer(ServerLevel level, UUID playerId) {
+        MinecraftServer server = level.getServer();
+        return server != null ? server.getPlayerList().getPlayer(playerId) : null;
     }
 
     private static ItemStack resolveActiveTool(@Nullable ServerPlayer player, ItemStack fallback) {

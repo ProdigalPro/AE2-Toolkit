@@ -593,6 +593,54 @@ public final class MultiblockBlueprint {
     }
 
     /**
+     * 自动探测蓝图主控方块在 {@link Rotation#NONE} 下的自然朝向（无主控或无朝向属性时默认 {@link Direction#NORTH}）。
+     */
+    @SuppressWarnings("rawtypes")
+    public Direction detectNaturalFrontDirection() {
+        for (BlockEntry entry : this.blocks) {
+            BlockState st = entry.state();
+            if (st == null || st.isAir()) continue;
+            if (!MultiblockBuilderService.isLikelyControllerBlock(st.getBlock())) continue;
+            for (Property prop : st.getProperties()) {
+                if (prop.getValueClass() == Direction.class
+                        && prop.getName().toLowerCase(Locale.ROOT).contains("facing")) {
+                    Direction d = (Direction) st.getValue(prop);
+                    if (d.getAxis().isHorizontal()) {
+                        return d;
+                    }
+                }
+            }
+        }
+        return Direction.NORTH;
+    }
+
+    /**
+     * 计算将蓝图自然正面 {@code naturalFront} 旋转至目标朝向 {@code desiredFront} 所需的水平旋转。
+     */
+    public static Rotation rotationForFrontFacing(@Nullable Direction naturalFront, @Nullable Direction desiredFront) {
+        if (naturalFront == null || desiredFront == null
+                || !naturalFront.getAxis().isHorizontal() || !desiredFront.getAxis().isHorizontal()) {
+            return Rotation.NONE;
+        }
+        for (Rotation rot : Rotation.values()) {
+            if (rot.rotate(naturalFront) == desiredFront) {
+                return rot;
+            }
+        }
+        return Rotation.NONE;
+    }
+
+    /**
+     * 根据玩家水平面朝方向计算默认投影/构筑旋转：使多方块主控正面直接朝向玩家（避免首次放置时主控落到侧面或背面）。
+     */
+    public Rotation defaultRotationFacingPlayer(@Nullable Direction playerHorizontalFacing) {
+        if (playerHorizontalFacing == null || !playerHorizontalFacing.getAxis().isHorizontal()) {
+            return Rotation.NONE;
+        }
+        return rotationForFrontFacing(detectNaturalFrontDirection(), playerHorizontalFacing.getOpposite());
+    }
+
+    /**
      * 安全设置方块的朝向属性（同时兼容 {@code DirectionProperty} 与 {@code EnumProperty<Direction>}）。
      */
     @SuppressWarnings({"rawtypes", "unchecked"})

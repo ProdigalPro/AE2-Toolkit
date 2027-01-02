@@ -556,5 +556,8 @@
   "ae2toolkit.settings.hud_editor.hint": "左键拖动投影信息框至屏幕任意位置 · 右键重置 · ESC 保存返回",
   "ae2toolkit.settings.hud_sample_name": "示例多方块 [构筑前]",
   "ae2toolkit.builder.msg.denied_by_validator": "[ME 构筑器] 建造已被扩展规则阻止。",
-  "ae2toolkit.dismantle.msg.denied_by_hook": "[ME 构筑器] 拆除已被扩展规则阻止。"
+  "ae2toolkit.dismantle.msg.denied_by_hook": "[ME 构筑器] 拆除已被扩展规则阻止。",
+  "ae2toolkit.dismantle.msg.dismantling_started": "[ME 构筑器] 正在自顶向下拆解 (%s 个方块)...",
+  "ae2toolkit.dismantle.msg.dismantling_progress": "[ME 构筑器] 正在拆解 — %s%% (%s/%s)",
+  "ae2toolkit.dismantle.msg.dismantle_in_progress": "[ME 构筑器] 目标区域正在执行建造或拆解动画，请稍候。"
 }

@@ -434,4 +434,141 @@ class MultiblockBuilderTest {
             renderer.clear();
         }
     }
+
+    @Test
+    void playerFacingRotationAlwaysOrientsFrontMasterBlockTowardPlayer() {
+        // 蓝图自然正面朝 NORTH：无论玩家朝哪个方向看，旋转后正面都应朝向 playerFacing.getOpposite()
+        for (net.minecraft.core.Direction playerDir : List.of(
+                net.minecraft.core.Direction.NORTH,
+                net.minecraft.core.Direction.SOUTH,
+                net.minecraft.core.Direction.EAST,
+                net.minecraft.core.Direction.WEST)) {
+            Rotation rot = MultiblockBlueprint.rotationForFrontFacing(
+                    net.minecraft.core.Direction.NORTH, playerDir.getOpposite());
+            assertEquals(playerDir.getOpposite(), rot.rotate(net.minecraft.core.Direction.NORTH),
+                    "Blueprint front must face toward player looking " + playerDir);
+        }
+        // 自然正面朝 EAST 的蓝图亦能正确转向面向玩家
+        Rotation eastToSouth = MultiblockBlueprint.rotationForFrontFacing(
+                net.minecraft.core.Direction.EAST, net.minecraft.core.Direction.SOUTH);
+        assertEquals(Rotation.CLOCKWISE_90, eastToSouth);
+    }
+
+    @Test
+    void buildAnimationCompatSelectsTiersAndCircuitBreaksCleanly() {
+        BuildAnimationCompat.clearRuntimeStateForTesting();
+        try {
+            List<MultiblockBuildAnimator.PlacementStep> normalSteps = List.of(
+                    new MultiblockBuildAnimator.PlacementStep(new BlockPos(0, 64, 0), null, false),
+                    new MultiblockBuildAnimator.PlacementStep(new BlockPos(1, 64, 0), null, false),
+                    new MultiblockBuildAnimator.PlacementStep(new BlockPos(0, 65, 0), null, false)
+            );
+            MultiblockBlueprint ncBp = new MultiblockBlueprint(
+                    ResourceLocation.fromNamespaceAndPath("neuralcomputing", "compute_core_t3"),
+                    "neuralcomputing", "神经算力网络", "算力核心 T3", null, List.of()
+            );
+            MultiblockBlueprint deBp = new MultiblockBlueprint(
+                    ResourceLocation.fromNamespaceAndPath("draconicevolution", "energy_core"),
+                    "draconicevolution", "龙之进化", "能量核心", null, List.of()
+            );
+            MultiblockBlueprint occBp = new MultiblockBlueprint(
+                    ResourceLocation.fromNamespaceAndPath("occultism", "pentacle"),
+                    "occultism", "神秘学", "五芒星", null, List.of()
+            );
+
+            // 常规安全模组 -> SUB_BLOCK_RISE；自定义 BER 模组 -> LAYER_SCAN；仪式模组 -> INSTANT_NO_ANIM
+            assertEquals(BuildAnimationMode.SUB_BLOCK_RISE, BuildAnimationCompat.selectServerMode(ncBp, normalSteps));
+            assertEquals(BuildAnimationMode.LAYER_SCAN, BuildAnimationCompat.selectServerMode(deBp, normalSteps));
+            assertEquals(BuildAnimationMode.INSTANT_NO_ANIM, BuildAnimationCompat.selectServerMode(occBp, normalSteps));
+            assertEquals(BuildAnimationMode.INSTANT_NO_ANIM,
+                    BuildAnimationCompat.selectServerMode(ncBp, List.of(normalSteps.get(0))));
+
+            // 运行期异常熔断：SUB_BLOCK_RISE -> LAYER_SCAN -> INSTANT_NO_ANIM
+            assertEquals(BuildAnimationMode.LAYER_SCAN,
+                    BuildAnimationCompat.recordServerFailure(ncBp.id(), ncBp.modId(), BuildAnimationMode.SUB_BLOCK_RISE));
+            assertEquals(BuildAnimationMode.LAYER_SCAN, BuildAnimationCompat.selectServerMode(ncBp, normalSteps));
+            assertEquals(BuildAnimationMode.INSTANT_NO_ANIM,
+                    BuildAnimationCompat.recordServerFailure(ncBp.id(), ncBp.modId(), BuildAnimationMode.LAYER_SCAN));
+            assertEquals(BuildAnimationMode.INSTANT_NO_ANIM, BuildAnimationCompat.selectServerMode(ncBp, normalSteps));
+
+            // 客户端子方块黑名单熔断
+            assertFalse(BuildAnimationCompat.isClientSubBlockBlacklisted("somemod", null));
+            BuildAnimationCompat.recordClientSubBlockFailure("somemod",
+                    ResourceLocation.fromNamespaceAndPath("somemod", "weird_block"));
+            assertTrue(BuildAnimationCompat.isClientSubBlockBlacklisted("somemod", null));
+        } finally {
+            BuildAnimationCompat.clearRuntimeStateForTesting();
+        }
+    }
+
+    @Test
+    void subBlockHorizontalClipInterpolatesUvAndHeightExactly() {
+        // 标准垂直侧面四边形 y∈[0,1]，底部 v=1.0，顶部 v=0.0
+        var v0 = new com.ae2toolkit.client.render.BuildAnimationRenderer.ClipVertex(0F, 0F, 0F, 0F, 1F, 0xFFFFFFFF);
+        var v1 = new com.ae2toolkit.client.render.BuildAnimationRenderer.ClipVertex(0F, 1F, 0F, 0F, 0F, 0xFFFFFFFF);
+        var v2 = new com.ae2toolkit.client.render.BuildAnimationRenderer.ClipVertex(1F, 1F, 0F, 1F, 0F, 0xFFFFFFFF);
+        var v3 = new com.ae2toolkit.client.render.BuildAnimationRenderer.ClipVertex(1F, 0F, 0F, 1F, 1F, 0xFFFFFFFF);
+        var quad = new com.ae2toolkit.client.render.BuildAnimationRenderer.ClipVertex[]{v0, v1, v2, v3};
+
+        // 在 h=0.4 处裁剪：保留 4 个顶点，顶部 y=0.4 且 v 精确插值为 0.6（零贴图拉伸）
+        var clipped = com.ae2toolkit.client.render.BuildAnimationRenderer.clipPolygonMaxY(quad, 0.4F);
+        assertEquals(4, clipped.length);
+        float maxY = 0F;
+        float minV = 1F;
+        for (var cv : clipped) {
+            maxY = Math.max(maxY, cv.y());
+            minV = Math.min(minV, cv.v());
+            assertTrue(cv.y() <= 0.4001F);
+        }
+        assertEquals(0.4F, maxY, 1e-4F);
+        assertEquals(0.6F, minV, 1e-4F);
+
+        // 在 h=1.0 时完全保留；在 h=-0.1 时全部裁掉
+        assertEquals(4, com.ae2toolkit.client.render.BuildAnimationRenderer.clipPolygonMaxY(quad, 1.0F).length);
+        assertEquals(0, com.ae2toolkit.client.render.BuildAnimationRenderer.clipPolygonMaxY(quad, -0.1F).length);
+    }
+
+    @Test
+    void dismantleReverseAnimationDescendsTopToBottomAndRespectsCompatTiers() {
+        // 1. 倒放扫描高度曲线：单调从 minY + sizeY 降至 minY
+        for (int layers : new int[]{1, 3, 4, 5, 12}) {
+            int ticks = MultiblockBuildAnimator.computeDurationTicksForLayers(layers, BuildAnimationMode.SUB_BLOCK_RISE);
+            double prevY = 64.0 + layers;
+            assertEquals(prevY, MultiblockBuildAnimator.computeScanY(64, layers, 0, ticks, true), 1e-6);
+            for (int t = 1; t <= ticks; t++) {
+                double scanY = MultiblockBuildAnimator.computeScanY(64, layers, t, ticks, true);
+                assertTrue(scanY <= prevY + 1e-6, "Reverse scan Y must descend monotonically");
+                assertTrue(scanY >= 64.0 - 1e-6, "Reverse scan Y must not drop below minY");
+                prevY = scanY;
+            }
+            assertEquals(64.0, prevY, 1e-6, "Reverse scan must land on exact minY at final tick");
+        }
+
+        // 2. 自顶向下层编组严格按 Y 降序排列
+        List<MultiblockBuildAnimator.PlacementStep> sampleSteps = List.of(
+                new MultiblockBuildAnimator.PlacementStep(new BlockPos(0, 64, 0), null, false),
+                new MultiblockBuildAnimator.PlacementStep(new BlockPos(1, 66, 0), null, false),
+                new MultiblockBuildAnimator.PlacementStep(new BlockPos(0, 65, 0), null, false),
+                new MultiblockBuildAnimator.PlacementStep(new BlockPos(2, 66, 1), null, false)
+        );
+        List<MultiblockBuildAnimator.LayerSlice> desc = MultiblockBuildAnimator.groupStepsByLayerDescending(sampleSteps);
+        assertEquals(3, desc.size());
+        assertEquals(66, desc.get(0).y());
+        assertEquals(2, desc.get(0).steps().size());
+        assertEquals(65, desc.get(1).y());
+        assertEquals(64, desc.get(2).y());
+
+        // 3. 拆除兼容三档探测与建造规则一致
+        BuildAnimationCompat.clearRuntimeStateForTesting();
+        try {
+            assertEquals(BuildAnimationMode.SUB_BLOCK_RISE,
+                    BuildAnimationCompat.selectServerModeForDismantle("neuralcomputing", sampleSteps));
+            assertEquals(BuildAnimationMode.LAYER_SCAN,
+                    BuildAnimationCompat.selectServerModeForDismantle("draconicevolution", sampleSteps));
+            assertEquals(BuildAnimationMode.INSTANT_NO_ANIM,
+                    BuildAnimationCompat.selectServerModeForDismantle("occultism", sampleSteps));
+        } finally {
+            BuildAnimationCompat.clearRuntimeStateForTesting();
+        }
+    }
 }

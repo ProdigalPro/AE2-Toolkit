@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Optional;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -86,56 +87,77 @@ public class MultiblockBuilderItem extends Item {
         }
         Level level = context.getLevel();
         BlockPos clickedPos = context.getClickedPos();
-
         BlockEntity clickedBe = level.getBlockEntity(clickedPos);
-
-        // Shift + 右键 ME 无线访问点 -> 快捷链接 AE 网络（仅允许通过无线访问点链接）
-        if (context.isSecondaryUseActive()) {
-            if (clickedBe instanceof IWirelessAccessPoint) {
-                if (!level.isClientSide() && level instanceof ServerLevel serverLevel && player instanceof ServerPlayer serverPlayer) {
-                    Optional<IGrid> gridOpt = GridRegistry.getInstance().findGridAt(serverLevel, clickedPos, context.getClickedFace());
-                    if (gridOpt.isPresent() && !Permissions.canView(serverPlayer, gridOpt.get())) {
-                        serverPlayer.displayClientMessage(Component.translatable("ae2toolkit.command.no_permission")
-                                .withStyle(ChatFormatting.RED), true);
-                        return InteractionResult.FAIL;
-                    }
-                    GlobalPos gPos = GlobalPos.of(serverLevel.dimension(), clickedPos.immutable());
-                    LINKABLE_HANDLER.link(stack, gPos);
-                    serverLevel.playSound(null, clickedPos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.7F, 1.3F);
-                    serverPlayer.displayClientMessage(Component.translatable(
-                            "ae2toolkit.builder.msg.ae_linked",
-                            serverLevel.dimension().location().getPath(),
-                            clickedPos.toShortString()
-                    ).withStyle(ChatFormatting.WHITE), true);
-                }
-                return InteractionResult.sidedSuccess(level.isClientSide());
-            } else if (GridHelper.getNodeHost(level, clickedPos) != null) {
-                if (!level.isClientSide() && player instanceof ServerPlayer serverPlayer) {
-                    serverPlayer.displayClientMessage(Component.translatable("ae2toolkit.builder.msg.wap_only")
-                            .withStyle(ChatFormatting.RED), true);
-                }
-                return InteractionResult.sidedSuccess(level.isClientSide());
-            }
-        }
 
         // 普通右键 ME 无线访问点时放行，方便玩家直接打开无线访问点界面并将构筑器放入绑定槽位
         if (!context.isSecondaryUseActive() && clickedBe instanceof IWirelessAccessPoint) {
             return InteractionResult.PASS;
         }
 
-        // 普通右键已识别的多方块控制器或无控制器多方块组件 -> 自动打开「一键拆除确认页面」；
-        // Shift+右键普通方块 或 普通右键非多方块地形 -> 打开多方块构筑器界面
         if (!level.isClientSide() && level instanceof ServerLevel serverLevel && player instanceof ServerPlayer serverPlayer) {
-            if (!context.isSecondaryUseActive()
-                    && MultiblockDismantleService.tryOpenDismantleAtPos(serverPlayer, serverLevel, stack, clickedPos)) {
-                return InteractionResult.sidedSuccess(false);
-            }
-            BlockPos anchorPos = context.getClickedFace() != null
-                    ? clickedPos.relative(context.getClickedFace())
-                    : clickedPos.above();
-            PacketDistributor.sendToPlayer(serverPlayer, new OpenBuilderScreenPayload(anchorPos));
+            return handleServerBlockInteract(
+                    serverPlayer, serverLevel, stack, clickedPos, context.getClickedFace(), context.isSecondaryUseActive()
+            );
         }
         return InteractionResult.sidedSuccess(level.isClientSide());
+    }
+
+    /**
+     * 服务端方块右键统一处理入口：同时由 {@code PlayerInteractEvent.RightClickBlock(HIGHEST)} 与 {@link #onItemUseFirst} 复用。
+     * 在最高事件优先级执行可抢先拦截并打开拆除/构筑界面，避免被第三方模组（如 Neural Computing 的里程碑算力锁）
+     * 在普通优先级拦截方块右键并弹出“尚未解锁里程碑”误报。
+     */
+    public static InteractionResult handleServerBlockInteract(
+            ServerPlayer serverPlayer,
+            ServerLevel serverLevel,
+            ItemStack stack,
+            BlockPos clickedPos,
+            @org.jetbrains.annotations.Nullable Direction clickedFace,
+            boolean secondaryUse
+    ) {
+        BlockEntity clickedBe = serverLevel.getBlockEntity(clickedPos);
+
+        // Shift + 右键 ME 无线访问点 -> 快捷链接 AE 网络（仅允许通过无线访问点链接）
+        if (secondaryUse) {
+            if (clickedBe instanceof IWirelessAccessPoint) {
+                Optional<IGrid> gridOpt = GridRegistry.getInstance().findGridAt(serverLevel, clickedPos, clickedFace);
+                if (gridOpt.isPresent() && !Permissions.canView(serverPlayer, gridOpt.get())) {
+                    serverPlayer.displayClientMessage(Component.translatable("ae2toolkit.command.no_permission")
+                            .withStyle(ChatFormatting.RED), true);
+                    return InteractionResult.FAIL;
+                }
+                GlobalPos gPos = GlobalPos.of(serverLevel.dimension(), clickedPos.immutable());
+                LINKABLE_HANDLER.link(stack, gPos);
+                serverLevel.playSound(null, clickedPos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.7F, 1.3F);
+                serverPlayer.displayClientMessage(Component.translatable(
+                        "ae2toolkit.builder.msg.ae_linked",
+                        serverLevel.dimension().location().getPath(),
+                        clickedPos.toShortString()
+                ).withStyle(ChatFormatting.WHITE), true);
+                return InteractionResult.SUCCESS;
+            } else if (GridHelper.getNodeHost(serverLevel, clickedPos) != null) {
+                serverPlayer.displayClientMessage(Component.translatable("ae2toolkit.builder.msg.wap_only")
+                        .withStyle(ChatFormatting.RED), true);
+                return InteractionResult.SUCCESS;
+            }
+        }
+
+        // 普通右键 ME 无线访问点时放行，打开无线访问点界面
+        if (!secondaryUse && clickedBe instanceof IWirelessAccessPoint) {
+            return InteractionResult.PASS;
+        }
+
+        // 普通右键已识别的多方块控制器或无控制器多方块组件 -> 自动打开「一键拆除确认页面」；
+        // Shift+右键普通方块 或 普通右键非多方块地形 -> 打开多方块构筑器界面
+        if (!secondaryUse
+                && MultiblockDismantleService.tryOpenDismantleAtPos(serverPlayer, serverLevel, stack, clickedPos)) {
+            return InteractionResult.SUCCESS;
+        }
+        BlockPos anchorPos = clickedFace != null
+                ? clickedPos.relative(clickedFace)
+                : clickedPos.above();
+        PacketDistributor.sendToPlayer(serverPlayer, new OpenBuilderScreenPayload(anchorPos));
+        return InteractionResult.SUCCESS;
     }
 
     @Override

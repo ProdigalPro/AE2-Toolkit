@@ -556,5 +556,8 @@
   "ae2toolkit.settings.hud_editor.hint": "Drag the HUD card anywhere · Right-click to reset · ESC to save",
   "ae2toolkit.settings.hud_sample_name": "Sample Multiblock [Pre-Build]",
   "ae2toolkit.builder.msg.denied_by_validator": "[ME Builder] Build was cancelled by an extension validator.",
-  "ae2toolkit.dismantle.msg.denied_by_hook": "[ME Builder] Dismantle was cancelled by an extension hook."
+  "ae2toolkit.dismantle.msg.denied_by_hook": "[ME Builder] Dismantle was cancelled by an extension hook.",
+  "ae2toolkit.dismantle.msg.dismantling_started": "[ME Builder] Dismantling top-down (%s blocks)...",
+  "ae2toolkit.dismantle.msg.dismantling_progress": "[ME Builder] Dismantling — %s%% (%s/%s)",
+  "ae2toolkit.dismantle.msg.dismantle_in_progress": "[ME Builder] Target region already has an active build or dismantle animation."
 }

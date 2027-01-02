@@ -28,6 +28,11 @@ import com.ae2toolkit.module.p2p.P2PScanner;
 import com.ae2toolkit.module.pattern.BatchReplaceOp;
 import com.ae2toolkit.module.pattern.PatternIndex;
 import com.ae2toolkit.network.Ae2ToolkitNetwork;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
@@ -37,6 +42,7 @@ import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -89,6 +95,7 @@ public final class Ae2Toolkit {
         );
 
         // 4. 服务端生命周期与命令事件
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, this::onRightClickBlockHighest);
         NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this::onServerStarting);
         NeoForge.EVENT_BUS.addListener(this::onServerTickPost);
@@ -113,6 +120,30 @@ public final class Ae2Toolkit {
         }
     }
 
+    private void onRightClickBlockHighest(PlayerInteractEvent.RightClickBlock event) {
+        if (event.getLevel().isClientSide()
+                || !(event.getEntity() instanceof ServerPlayer serverPlayer)
+                || !(event.getLevel() instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        ItemStack stack = event.getItemStack();
+        if (!(stack.getItem() instanceof MultiblockBuilderItem)) {
+            return;
+        }
+        InteractionResult result = MultiblockBuilderItem.handleServerBlockInteract(
+                serverPlayer,
+                serverLevel,
+                stack,
+                event.getPos(),
+                event.getFace(),
+                serverPlayer.isShiftKeyDown()
+        );
+        if (result != InteractionResult.PASS) {
+            event.setCanceled(true);
+            event.setCancellationResult(result);
+        }
+    }
+
     private void onRegisterCommands(RegisterCommandsEvent event) {
         Ae2ToolkitCommand.register(event.getDispatcher());
     }
@@ -125,6 +156,28 @@ public final class Ae2Toolkit {
         SnapshotSubscriptionManager.getInstance().onServerStarting(event.getServer(), budget);
         ReportSessionManager.getInstance().onServerStarting(event.getServer(), budget);
         CraftWatcher.getInstance().onServerStarting(event.getServer(), budget);
+        preloadShutdownSubsystems();
+    }
+
+    /**
+     * 在开服阶段提前初始化所有关服清理涉及的单例与静态工具类，避免在 {@link ServerStoppingEvent} 阶段才首次触发类加载。
+     */
+    private static void preloadShutdownSubsystems() {
+        safeRun("preload:MultiblockBuildAnimator", MultiblockBuildAnimator::getInstance);
+        safeRun("preload:PatternIndex", PatternIndex::getInstance);
+        safeRun("preload:BatchReplaceOp", BatchReplaceOp::getInstance);
+        safeRun("preload:GridRegistry", GridRegistry::getInstance);
+        safeRun("preload:StressNetworkBuilder", () -> initClass(StressNetworkBuilder.class));
+        safeRun("preload:BlockEntityProfiler", () -> initClass(BlockEntityProfiler.class));
+        safeRun("preload:MultiblockCatalog", () -> initClass(MultiblockCatalog.class));
+    }
+
+    private static void initClass(Class<?> cls) {
+        try {
+            Class.forName(cls.getName(), true, cls.getClassLoader());
+        } catch (Throwable t) {
+            LOGGER.debug("[ae2toolkit] Preload class init skipped for {}: {}", cls.getName(), t.toString());
+        }
     }
 
     private void onServerTickPost(ServerTickEvent.Post event) {
@@ -139,18 +192,27 @@ public final class Ae2Toolkit {
     }
 
     private void onServerStopping(ServerStoppingEvent event) {
-        MultiblockBuildAnimator.getInstance().flushAndClearOnServerStop();
-        TickBudget.getInstance().resetOnServerStop();
-        TickCollector.getInstance().clearOnServerStop();
-        SnapshotSubscriptionManager.getInstance().clearOnServerStop();
-        ReportSessionManager.getInstance().clearOnServerStop();
-        CraftWatcher.getInstance().clearOnServerStop();
-        PatternIndex.getInstance().clearOnServerStop();
-        BatchReplaceOp.getInstance().clearOnServerStop();
-        StressNetworkBuilder.clearOnServerStop();
-        IoCounters.clearOnServerStop();
-        BlockEntityProfiler.clearOnServerStop();
-        MultiblockCatalog.invalidate();
-        GridRegistry.getInstance().clearOnServerStop();
+        safeRun("stop:MultiblockBuildAnimator", () -> MultiblockBuildAnimator.getInstance().flushAndClearOnServerStop());
+        safeRun("stop:TickBudget", () -> TickBudget.getInstance().resetOnServerStop());
+        safeRun("stop:TickCollector", () -> TickCollector.getInstance().clearOnServerStop());
+        safeRun("stop:SnapshotSubscriptionManager", () -> SnapshotSubscriptionManager.getInstance().clearOnServerStop());
+        safeRun("stop:ReportSessionManager", () -> ReportSessionManager.getInstance().clearOnServerStop());
+        safeRun("stop:CraftWatcher", () -> CraftWatcher.getInstance().clearOnServerStop());
+        safeRun("stop:PatternIndex", () -> PatternIndex.getInstance().clearOnServerStop());
+        safeRun("stop:BatchReplaceOp", () -> BatchReplaceOp.getInstance().clearOnServerStop());
+        safeRun("stop:StressNetworkBuilder", StressNetworkBuilder::clearOnServerStop);
+        safeRun("stop:IoCounters", IoCounters::clearOnServerStop);
+        safeRun("stop:BlockEntityProfiler", BlockEntityProfiler::clearOnServerStop);
+        safeRun("stop:MultiblockCatalog", MultiblockCatalog::invalidate);
+        safeRun("stop:GridRegistry", () -> GridRegistry.getInstance().clearOnServerStop());
+    }
+
+    private static void safeRun(String phase, Runnable action) {
+        try {
+            action.run();
+        } catch (Throwable t) {
+            LOGGER.warn("[ae2toolkit] Lifecycle hook {} failed safely without interrupting other mods: {}",
+                    phase, t.toString());
+        }
     }
 }
